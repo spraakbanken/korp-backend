@@ -1158,7 +1158,7 @@ def query_corpus(
             - An iterable of KWIC rows (empty if no_results is True).
             - The total number of hits for the query.
             - Available CWB attributes by corpus and attribute type, in CQP output order, or an empty mapping if
-              a search attribute is missing.
+              a search attribute is missing or the hit count is cached as zero.
 
     Raises:
         CQPError: If the CQP query fails.
@@ -1185,7 +1185,6 @@ def query_corpus(
         filename_temp: Path
         size_key: str
         is_cached: bool
-        cached_no_hits: bool
 
     cache = None
 
@@ -1194,26 +1193,27 @@ def query_corpus(
 
         prefixes = caching.cache_prefix_sync(mc, corpus.split("|"))
         checksum = _concordance_cache_checksum(concordance_params, corpus, prefixes)
+        corpus_base = corpus.split("|", 1)[0]
+        cache_size_key = f"{prefixes[corpus_base]}:concordance_size_{checksum}"
+        cache_hits = mc.get(cache_size_key)
+        if cache_hits == 0:
+            return (), 0, {}
+
         unique_id = str(uuid.uuid4())
 
         cache_query = f"concordance_data_{checksum}"
         cache_query_temp = cache_query + "_" + unique_id
 
-        corpus_base = corpus.split("|", 1)[0]
         cache_filename = cache_dir / f"{corpus_base.upper()}:concordance_data_{checksum}"
         cache_filename_temp = cache_filename.with_name(cache_filename.name + "_" + unique_id)
 
-        cache_size_key = f"{prefixes[corpus_base]}:concordance_size_{checksum}"
-        cache_hits = mc.get(cache_size_key)
-        is_cached = cache_hits is not None and cache_filename.is_file()
         cache = ConcordanceCache(
             query=cache_query,
             query_temp=cache_query_temp,
             filename=cache_filename,
             filename_temp=cache_filename_temp,
             size_key=cache_size_key,
-            is_cached=is_cached,
-            cached_no_hits=cache_hits == 0,
+            is_cached=cache_hits is not None and cache_filename.is_file(),
         )
 
     # CQP optimization is currently always enabled
@@ -1289,10 +1289,9 @@ def query_corpus(
 
     if cache and cache.is_cached:
         # This exact query has been done before. Read corpus positions from cache.
-        if not cache.cached_no_hits:
-            cmd.append(f"Last = {cache.query};")
-            # Touch cache file to delay its removal
-            os.utime(cache.filename)
+        cmd.append(f"Last = {cache.query};")
+        # Touch cache file to delay its removal
+        os.utime(cache.filename)
     else:
         for i, c in enumerate(cqp_query):
             cqpparams_temp = cqpparams.copy()
@@ -1315,17 +1314,12 @@ def query_corpus(
             if pre_query:
                 cmd.append("Last;")
 
-    if cache and cache.cached_no_hits:
-        # Print EOL if no hits
-        cmd.append(".EOL.;")
-    else:
-        # This prints the size of the query (i.e., the number of results):
-        cmd.append("size Last;")
+    cmd.append("size Last;")
 
     if cache and not cache.is_cached:
         cmd.append(f"{cache.query_temp} = Last; save {cache.query_temp};")
 
-    if not no_results and not (cache and cache.cached_no_hits):
+    if not no_results:
         if free_order and retcode == cqp.QueryOptimizeResult.SUCCESS:
             tokens, _ = cqp.parse_cqp(cqp_query[-1])
             cmd.append("Last;")
@@ -1381,17 +1375,20 @@ def query_corpus(
     attrs[corpus] = cwb.read_attributes(lines)
 
     # Read the size of the query, i.e., the number of results
-    nr_hits = next(lines)
-    nr_hits = 0 if nr_hits == cqp.END_OF_LINE else int(nr_hits)
+    nr_hits = int(next(lines))
 
-    if cache and not cache.is_cached and not cache.cached_no_hits:
+    if cache and not cache.is_cached:
         # Save number of hits
         mc.add(cache.size_key, nr_hits)
 
-        try:
-            cache.filename_temp.rename(cache.filename)
-        except FileNotFoundError:
-            pass
+        if nr_hits:
+            try:
+                cache.filename_temp.rename(cache.filename)
+            except FileNotFoundError:
+                pass
+        else:
+            # Remove the cache file if the query returned no hits.
+            cache.filename_temp.unlink(missing_ok=True)
 
     return lines, nr_hits, attrs
 
@@ -1696,7 +1693,7 @@ def query_and_parse(
         use_cache=use_cache,
         abort_signal=abort_signal,
     )
-    kwic = query_parse_lines(concordance_params, corpus, lines, attrs, abort_signal=abort_signal)
+    kwic = query_parse_lines(concordance_params, corpus, lines, attrs, abort_signal=abort_signal) if nr_hits else []
     return kwic, nr_hits
 
 
