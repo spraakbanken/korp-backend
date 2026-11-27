@@ -22,6 +22,10 @@ class CQPError(Exception):
     """Custom exception for CQP errors."""
 
 
+class MissingQueryAttributeError(CQPError):
+    """A CQP search references an attribute or structure absent from the corpus."""
+
+
 def translate_undef(s: str | None) -> str | None:
     """Translate '__UNDEF__' to None.
 

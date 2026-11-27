@@ -18,11 +18,15 @@ class CWB:
     ABORT_TIMEOUT = 1  # seconds
     MAX_LINE_LENGTH = 65536  # Maximum length of a line from cwb-scan-corpus output
 
+    _MISSING_QUERY_ATTRIBUTE_ERRORS = (
+        "is not defined for corpus",
+        "neither a positional/structural attribute",
+    )
+
     # Error substrings to ignore in CQP output
     _IGNORED_ERRORS = (
-        "is not defined for corpus",
+        *_MISSING_QUERY_ATTRIBUTE_ERRORS,
         "cl->range && cl->size > 0",
-        "neither a positional/structural attribute",
         "CL: major error, cannot compose string: invalid UTF8 string passed to cl_string_canonical...",
     )
 
@@ -166,14 +170,21 @@ class CWB:
         return reply.decode(self.encoding, errors="ignore"), error.decode(self.encoding, errors="replace")
 
     def run_cqp(
-        self, command: str | list[str], attr_ignore: bool = False, abort_signal: AbortSignal | None = None
+        self,
+        command: str | list[str],
+        ignore_missing_display_attributes: bool = False,
+        abort_signal: AbortSignal | None = None,
+        *,
+        raise_missing_query_attribute: bool = False,
     ) -> Iterator[str]:
         """Call the cqp binary with the given command(s).
 
         Args:
             command: The CQP command(s) to execute.
-            attr_ignore: Whether to ignore attribute-related errors.
+            ignore_missing_display_attributes: Whether to ignore errors about unavailable display attributes, i.e.,
+                attributes that are requested for output (e.g., `show +pos`).
             abort_signal: An optional abort event to stop the process.
+            raise_missing_query_attribute: Whether to report missing search attributes separately from other CQP errors.
 
         Yields:
             Lines of output from the CQP command. Empty lines are ignored.
@@ -183,6 +194,7 @@ class CWB:
                 an ignored error, as the rest are usually its consequences. If the first error is ignored, the error
                 for an undefined system corpus (an id without lowercase letters) is still raised. Registry errors are
                 ignored.
+            MissingQueryAttributeError: If requested and a search references an unavailable attribute.
         """
         result = self._run_cqp_process(command, abort_signal)
         if result is None:
@@ -193,11 +205,22 @@ class CWB:
             # A registry file that CQP cannot parse makes CQP print a registry error on every run, whatever the
             # command. Selecting that corpus is a separate error, so registry errors can be ignored here.
             messages = list(self._iter_error_messages(self._REGISTRY_ERROR_LINE.sub("", error)))
+            missing_attribute = None
+            if raise_missing_query_attribute:
+                missing_attribute = next(
+                    (
+                        message
+                        for message in messages
+                        if any(reason in message for reason in self._MISSING_QUERY_ATTRIBUTE_ERRORS)
+                        or (message.startswith("Structural attribute ") and " does not exist." in message)
+                    ),
+                    None,
+                )
             if messages:
-                ignore_error = (attr_ignore and "No such attribute:" in messages[0]) or any(
+                ignore_error = (ignore_missing_display_attributes and "No such attribute:" in messages[0]) or any(
                     ignored in messages[0] for ignored in self._IGNORED_ERRORS
                 )
-                if not ignore_error:
+                if not ignore_error and messages[0] != missing_attribute:
                     raise cqp.CQPError(messages[0])
             # The errors after the first one are usually its consequences, such as `Corpus ``Last'' is undefined`
             # after a query that failed. An undefined corpus is not, and if its error were ignored, CQP would output
@@ -206,6 +229,8 @@ class CWB:
             for message in messages:
                 if self._UNDEFINED_SYSTEM_CORPUS_MESSAGE.match(message):
                     raise cqp.CQPError(message)
+            if missing_attribute is not None:
+                raise cqp.MissingQueryAttributeError(missing_attribute)
 
         yield from self._iter_lines(reply)
 

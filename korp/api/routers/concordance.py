@@ -49,6 +49,8 @@ across all selected corpora. Use `offset` and `limit` for pagination. The respon
 `hits_by_corpus` mapping, and a `pagination_state` value that can be sent back with later pages of the same query to
 avoid recalculating hit distribution across corpora.
 
+A corpus contributes zero hits if a query uses a search attribute that the corpus lacks.
+
 Repeat the `cqp` parameter to run multiple queries in sequence, where each query is executed on the result of the
 previous one. When multiple `cqp` parameters are used with the default `expand_prequeries=true`, the query also needs
 `default_within` or per-corpus `within` values so intermediate results can be expanded to a structural context.
@@ -1155,7 +1157,8 @@ def query_corpus(
         A tuple containing:
             - An iterable of KWIC rows (empty if no_results is True).
             - The total number of hits for the query.
-            - Available CWB attributes by corpus and attribute type, in CQP output order.
+            - Available CWB attributes by corpus and attribute type, in CQP output order, or an empty mapping if
+              a search attribute is missing.
 
     Raises:
         CQPError: If the CQP query fails.
@@ -1349,10 +1352,17 @@ def query_corpus(
     cmd.append("exit;")
 
     # Then we call the CQP binary, and read the results
-    lines = cwb.run_cqp(cmd, attr_ignore=True, abort_signal=abort_signal)
-
-    # Skip the CQP version
-    next(lines)
+    lines = cwb.run_cqp(
+        cmd, ignore_missing_display_attributes=True, abort_signal=abort_signal, raise_missing_query_attribute=True
+    )
+    try:
+        next(lines)  # Skip the CQP version
+    except cqp.MissingQueryAttributeError:
+        if cache and not cache.is_cached:
+            # A failed search can leave a previous result in Last, which CQP can still print and save.
+            cache.filename_temp.unlink(missing_ok=True)
+            mc.add(cache.size_key, 0)
+        return (), 0, {}
 
     # Remove cache file if it exceeds max cache file size
     if cache and not cache.is_cached and cache_max_concordance_cache_size:

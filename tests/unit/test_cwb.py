@@ -403,7 +403,7 @@ class TestRunCqpMocked:
         )
 
         with pytest.raises(CQPError) as excinfo:
-            list(mock_cwb.run_cqp("x;", attr_ignore=attr_ignore))
+            list(mock_cwb.run_cqp("x;", ignore_missing_display_attributes=attr_ignore))
 
         assert str(excinfo.value) == "Corpus ``A_B-1'' is undefined"
 
@@ -457,7 +457,7 @@ class TestRunCqpMocked:
 
         with pytest.raises(CQPError, match="No such attribute"):
             list(mock_cwb.run_cqp("x;"))
-        assert list(mock_cwb.run_cqp("x;", attr_ignore=True)) == ["out"]
+        assert list(mock_cwb.run_cqp("x;", ignore_missing_display_attributes=True)) == ["out"]
 
     @staticmethod
     def test_find_undefined_corpora_empty(mock_cwb: CWB, fake_popen: FakePopenFactory) -> None:

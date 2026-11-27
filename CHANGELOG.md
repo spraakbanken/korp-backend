@@ -95,6 +95,8 @@ Version 9 is a breaking rewrite of the backend and its HTTP API.
 ### Fixed
 
 - Fixed free-order concordance queries returning results beyond the requested page.
+- Fixed chained `/concordance` queries returning hits from an earlier query when a later query referenced a missing
+  search attribute. The affected corpus now contributes zero hits.
 - Fixed log-likelihood grouping by multiple positional or structural attributes.
 - Fixed unannotated tokens disappearing from statistics when splitting by structural attributes.
 - Fixed a registry file that Corpus Workbench cannot parse making every CQP request fail.
