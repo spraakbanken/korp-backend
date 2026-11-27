@@ -553,9 +553,8 @@ async def get_token_distribution(
         combined_key: str
 
     cache = None
-    cache_enabled = ctx.common.cache
 
-    if cache_enabled:
+    if ctx.common.cache:
         # Check if whole query is cached
         combined_checksum = utils.get_hash(
             (granularity, strategy, include_combined, include_per_corpus, date_from, date_to, sorted(corpora))
@@ -655,15 +654,13 @@ async def get_token_distribution(
         fetch_duration = 0.0
 
     max_cache_rows = max(0, settings.TIMESPAN_CACHE_MAX_ROWS)
-    if cache_enabled and max_cache_rows and len(rows) > max_cache_rows:
-        cache_enabled = False
+    if cache and max_cache_rows and len(rows) > max_cache_rows:
         logger.debug(
-            "Skipping token distribution cache writes for large response (rows=%d > limit=%d)",
+            "Skipping per-corpus token distribution cache writes (rows=%d > limit=%d)",
             len(rows),
             max_cache_rows,
         )
-
-    if cache_enabled and cache:
+    elif cache and corpora_rest:
         cache_write_start = perf_counter()
 
         async def save_cache(corpus: str, data: list[Mapping[str, Any]]) -> None:
@@ -691,12 +688,14 @@ async def get_token_distribution(
     )
     calc_duration = perf_counter() - calc_start
 
-    if cache_enabled and cache and not no_combined_cache:
-        # Save cache for whole query
+    if cache and not no_combined_cache:
+        cache_write_start = perf_counter()
         try:
+            # Store the combined result for the entire query.
             await ctx.cache.add(cache.combined_key, result)
         except CacheError:
             pass
+        cache_write_duration += perf_counter() - cache_write_start
     phase_log_seconds = max(0.0, settings.TIMESPAN_PHASE_LOG_SECONDS)
     total_duration = perf_counter() - total_start
     if phase_log_seconds and total_duration >= phase_log_seconds:

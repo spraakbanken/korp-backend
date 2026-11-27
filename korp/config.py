@@ -129,7 +129,7 @@ class Settings(BaseSettings):
     # Minimum number of rows for timespan calculation to use a separate process (0 = always use thread)
     TIMESPAN_PROCESS_THRESHOLD_ROWS: int = 100_000
 
-    # Maximum number of rows to cache for timespan calculations (0 = no caching)
+    # Maximum number of newly fetched timespan rows for per-corpus cache writes (0 = unlimited)
     TIMESPAN_CACHE_MAX_ROWS: int = 50_000
 
     # Log timespan calculation phases if total duration exceeds this threshold (in seconds, 0 = disable)
