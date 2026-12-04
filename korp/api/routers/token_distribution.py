@@ -47,6 +47,9 @@ period.
 
 Use `date_from` and `date_to` together to limit the date range.
 
+If the server enables `PUBLIC_YEARLY_TOKEN_DISTRIBUTION`, requests with `granularity=year`,
+`strategy=some_overlaps`, and no date range are public for all corpora, including protected corpora.
+
 ### Time Matching Strategies
 
 {params.TIME_STRATEGY_DESCRIPTION}
@@ -490,7 +493,15 @@ async def _token_distribution(ctx: CtxDep, request: TokenDistributionRequest) ->
 
     corpora = request.corpora or []
     date_range = validate_date_range(request.date_from, request.date_to)
-    await auth.check_authorization(corpora, ctx)
+    public_yearly_request = (
+        settings.PUBLIC_YEARLY_TOKEN_DISTRIBUTION
+        and request.granularity == Granularity.year
+        and request.strategy == params.TimeStrategy.some_overlaps
+        and date_range.date_from is None
+        and date_range.date_to is None
+    )
+    if not public_yearly_request:
+        await auth.check_authorization(corpora, ctx)
     return _token_distribution_stream(
         ctx,
         corpora,

@@ -126,6 +126,10 @@ class Settings(BaseSettings):
     # Allow tracebacks in error responses when the request also has debug=true
     ERROR_TRACEBACKS_ENABLED: bool = False
 
+    # Allow public access to unfiltered yearly token distributions for all corpora (including protected ones) using the
+    # default matching strategy.
+    PUBLIC_YEARLY_TOKEN_DISTRIBUTION: bool = False
+
     # Minimum number of rows for timespan calculation to use a separate process (0 = always use thread)
     TIMESPAN_PROCESS_THRESHOLD_ROWS: int = 100_000
 
