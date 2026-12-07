@@ -1150,28 +1150,6 @@ async def _perform_corpus_frequency_query(
         yield fragment
 
 
-DateFromParam: TypeAlias = Annotated[
-    params.DateValue | SkipJsonSchema[None],
-    Query(
-        description=(
-            "Start date/time for filtering, inclusive. Must be used together with `date_to`. Accepted formats: "
-            "YYYYMMDDHHMMSS, YYYYMMDD, YYYY-MM-DD HH:MM:SS, or YYYY-MM-DD."
-        ),
-        examples=["20200101000000", "2020-01-01"],
-    ),
-]
-DateToParam: TypeAlias = Annotated[
-    params.DateValue | SkipJsonSchema[None],
-    Query(
-        description=(
-            "End date/time for filtering, inclusive. Must be used together with `date_from`. Accepted formats: "
-            "YYYYMMDDHHMMSS, YYYYMMDD, YYYY-MM-DD HH:MM:SS, or YYYY-MM-DD."
-        ),
-        examples=["20201231235959", "2020-12-31"],
-    ),
-]
-
-
 class FrequenciesTimeRequest(query_translation.SearchQueryRequest):
     """Request for query frequencies over time."""
 
@@ -1184,8 +1162,8 @@ class FrequenciesTimeRequest(query_translation.SearchQueryRequest):
     default_within: params.DefaultWithinParam = None
     expand_prequeries: params.ExpandPrequeriesParam = True
     granularity: params.GranularityParam = params.Granularity.year
-    date_from: DateFromParam = None
-    date_to: DateToParam = None
+    date_from: params.DateFromParam = None
+    date_to: params.DateToParam = None
     strategy: params.StrategyParam = params.TimeStrategy.some_overlaps
     include_combined: params.IncludeCombinedParam = True
     include_per_corpus: params.IncludePerCorpusParam = True
@@ -1217,8 +1195,8 @@ async def _resolve_frequencies_time_request(
     default_within: params.DefaultWithinParam = None,
     expand_prequeries: params.ExpandPrequeriesParam = True,
     granularity: params.GranularityParam = params.Granularity.year,
-    date_from: DateFromParam = None,
-    date_to: DateToParam = None,
+    date_from: params.DateFromParam = None,
+    date_to: params.DateToParam = None,
     include_per_corpus: params.IncludePerCorpusParam = True,
     include_combined: params.IncludeCombinedParam = True,
 ) -> _FrequencyTimeRequestState:

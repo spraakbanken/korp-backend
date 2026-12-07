@@ -24,7 +24,7 @@ from sqlalchemy import text
 
 from korp import auth, caching, utils
 from korp.api import params, schemas
-from korp.api.params import DateValue, Granularity
+from korp.api.params import Granularity
 from korp.api.requests import QueryRequestModel, RequestModel
 from korp.config import settings
 from korp.dependencies import CtxDep, QueryCtxDep
@@ -61,28 +61,6 @@ Show yearly token distribution for a corpus:
 `/token-distribution?corpora=VIVILL&granularity=year`
 """
 
-DateFromParam: TypeAlias = Annotated[
-    DateValue | SkipJsonSchema[None],
-    Query(
-        description=(
-            "Start date/time for filtering, inclusive. Must be used together with `date_to`. Accepted formats: "
-            "YYYYMMDDHHMMSS, YYYYMMDD, YYYY-MM-DD HH:MM:SS, or YYYY-MM-DD."
-        ),
-        examples=["20200101000000", "2020-01-01"],
-    ),
-]
-
-DateToParam: TypeAlias = Annotated[
-    DateValue | SkipJsonSchema[None],
-    Query(
-        description=(
-            "End date/time for filtering, inclusive. Must be used together with `date_from`. Accepted formats: "
-            "YYYYMMDDHHMMSS, YYYYMMDD, YYYY-MM-DD HH:MM:SS, or YYYY-MM-DD."
-        ),
-        examples=["20201231235959", "2020-12-31"],
-    ),
-]
-
 
 class TokenDistributionRequest(RequestModel):
     """Request for corpus token distribution data."""
@@ -94,8 +72,8 @@ class TokenDistributionRequest(RequestModel):
     include_combined: params.IncludeCombinedParam = True
     include_per_corpus: params.IncludePerCorpusParam = True
     strategy: params.StrategyParam = params.TimeStrategy.some_overlaps
-    date_from: DateFromParam = None
-    date_to: DateToParam = None
+    date_from: params.DateFromParam = None
+    date_to: params.DateToParam = None
 
 
 class TokenDistributionQuery(QueryRequestModel, TokenDistributionRequest):
@@ -134,6 +112,9 @@ def validate_date_range(date_from: str | None, date_to: str | None) -> Validated
             raise APIValidationError("Invalid date range.") from exc
         if parsed_date_from > parsed_date_to:
             raise APIValidationError("'date_from' must be before or equal to 'date_to'.")
+        # Normalize to space-separated format for consistent caching.
+        date_from = date_from.replace("T", " ")
+        date_to = date_to.replace("T", " ")
     return ValidatedDateRange(
         date_from=date_from,
         date_to=date_to,

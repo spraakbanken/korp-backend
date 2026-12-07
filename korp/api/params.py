@@ -163,7 +163,31 @@ ExpandPrequeriesParam: TypeAlias = Annotated[
 
 DateValue: TypeAlias = Annotated[
     str,
-    StringConstraints(pattern=r"^(\d{8}(\d{6})?|\d{4}-\d{2}-\d{2}( \d{2}:\d{2}:\d{2})?)$"),
+    StringConstraints(pattern=r"^(\d{8}(\d{6})?|\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}:\d{2})?)$"),
+]
+
+_DATE_FORMATS = "YYYY-MM-DDTHH:MM:SS, YYYY-MM-DD HH:MM:SS, YYYY-MM-DD, YYYYMMDDHHMMSS, or YYYYMMDD."
+
+DateFromParam: TypeAlias = Annotated[
+    DateValue | SkipJsonSchema[None],
+    Query(
+        description=(
+            "Start date/time for filtering, inclusive. Must be used together with `date_to`. "
+            f"Accepted formats: {_DATE_FORMATS}"
+        ),
+        examples=["2020-01-01T00:00:00", "2020-01-01"],
+    ),
+]
+
+DateToParam: TypeAlias = Annotated[
+    DateValue | SkipJsonSchema[None],
+    Query(
+        description=(
+            "End date/time for filtering, inclusive. Must be used together with `date_from`. "
+            f"Accepted formats: {_DATE_FORMATS}"
+        ),
+        examples=["2020-12-31T23:59:59", "2020-12-31"],
+    ),
 ]
 
 
