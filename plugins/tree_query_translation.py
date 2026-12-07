@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from typing import Any
 from pathlib import Path
 
-from cqp_tree import translate as tree_translate, configuration_from_file, known_translators
+from cqp_tree import translate as tree_translate, default_configuration, known_translators
 from cqp_tree.translation import InputError, ParsingFailed, NotSupported, UnableToGuessTranslatorError
 
 from korp.dependencies import Ctx
@@ -21,7 +21,7 @@ class TreeQueryTranslator:
     """
 
     languages =  frozenset(known_translators.keys())
-    cqptree_config = configuration_from_file(Path("/home/harisont/Repos/Niklas-Deworetzki/cqp-tree/configurations/spraakbanken-korp/server.toml"))
+    cqptree_config = default_configuration()
 
     async def translate(self, ctx: Ctx, language: str, query: str) -> str:  # ruff: ignore[no-self-use, unused-method-argument]
         """Translate a tree query in one of the languages supported by CQP/Tree into a CQP expression.
