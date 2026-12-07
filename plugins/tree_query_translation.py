@@ -34,7 +34,7 @@ class TreeQueryTranslator:
         """
 
         try: 
-            translation = tree_translate(str, self.cqptree_config, prohibit_recipes=True)[-1]
+            translation = tree_translate(query, self.cqptree_config, prohibit_recipes=True)
         except Exception as error:
             raise ValueError("{}".format(error))
 
