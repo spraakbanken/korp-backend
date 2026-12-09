@@ -249,6 +249,9 @@ cache files. We recommend calling it regularly from a scheduled task.
 The backend does not itself authenticate this administrative route. You may want to restrict it at the reverse proxy or
 network boundary so that it is available only to trusted callers.
 
+Korp v9 stores cache values in a different format from v8, so make sure to use a fresh Memcached instance when starting
+v9. Use separate Memcached instances if you plan to run v8 and v9 side by side.
+
 ## API documentation
 
 The API documentation is available at `/docs` (Swagger UI) and `/redoc` (ReDoc) while the server is running. The
