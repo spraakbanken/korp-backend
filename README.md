@@ -92,7 +92,7 @@ For setting up a virtual Python environment and installing the required Python m
 2. While in the Korp backend directory, run:
 
    ```sh
-   uv sync
+   uv sync --locked
    ```
 
    This will create a virtual environment in the `.venv` directory and install the dependencies.
@@ -109,13 +109,13 @@ Korp provides the following optional dependency groups:
 If you want to install the optional dependencies, use the `--extra` option with `uv sync`:
 
 ```sh
-uv sync --extra rate-limiting --extra server
+uv sync --locked --extra rate-limiting --extra server
 ```
 
 To install all available extras, use:
 
 ```sh
-uv sync --all-extras
+uv sync --locked --all-extras
 ```
 
 With `pip`, extras use the equivalent syntax, for example `pip install '.[rate-limiting,server]'`.
