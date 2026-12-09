@@ -14,7 +14,7 @@ authors = [
     { name = "Språkbanken Text", email = "sb-info@svenska.gu.se" }
 ]
 dependencies = [
-    "fastapi==0.142.2",
+    "fastapi==0.165.0",
     "sqlalchemy[asyncio]~=2.0",
     "asyncmy~=0.2.14",  # MySQL driver for SQLAlchemy
     "psutil~=7.2",

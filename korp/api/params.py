@@ -40,7 +40,7 @@ CQPParam: TypeAlias = Annotated[
             "query is executed on the result of the previous query, in the order it appears in the request."
         ),
         alias="cqp",
-        explode=True,  # Document as a repeated query parameter rather than a CSV list.
+        json_schema_extra={"explode": True},  # Document as a repeated query parameter rather than a CSV list.
         examples=[['[word="flower"]'], ['[word="flower"]', '[pos="NN"]']],
         min_length=1,
     ),
@@ -50,7 +50,7 @@ OptionalCQPParam: TypeAlias = Annotated[
     Annotated[list[NonEmptyString], Field(min_length=1)] | SkipJsonSchema[None],
     Query(
         alias="cqp",
-        explode=True,
+        json_schema_extra={"explode": True},
         description=(
             "CQP query or queries to run. Repeat the `cqp` parameter to perform several queries in sequence; each "
             "query is executed on the result of the previous query, in the order it appears in the request."
@@ -72,7 +72,7 @@ QueryLanguageParam: TypeAlias = Annotated[
 TranslationQueriesParam: TypeAlias = Annotated[
     Annotated[list[NonEmptyString], Field(min_length=1)] | SkipJsonSchema[None],
     Query(
-        explode=True,
+        json_schema_extra={"explode": True},
         description=(
             "One or more queries in explicitly selected alternative languages. Mutually exclusive with CQP queries. "
             "Repeat for multiple values."
@@ -83,7 +83,7 @@ TranslationQueriesParam: TypeAlias = Annotated[
 QueryLanguagesParam: TypeAlias = Annotated[
     Annotated[list[NonEmptyString], Field(min_length=1)] | SkipJsonSchema[None],
     Query(
-        explode=True,
+        json_schema_extra={"explode": True},
         description=(
             "Query languages for the alternative query parameters. One value applies to all queries; otherwise supply "
             "one per query in order. Repeat for multiple values."

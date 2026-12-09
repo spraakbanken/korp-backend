@@ -158,7 +158,7 @@ SubCQPParam: TypeAlias = Annotated[
             "CQP subqueries to perform over the final main-query result. Repeat the `subcqp` parameter to provide "
             "multiple subqueries."
         ),
-        explode=True,
+        json_schema_extra={"explode": True},
         examples=[['[lex contains "tsunami..nn.1"]', '[lex contains "flodvåg..nn.1"]']],
     ),
 ]
