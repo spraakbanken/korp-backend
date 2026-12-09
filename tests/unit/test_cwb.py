@@ -99,9 +99,9 @@ class TestRunCqp:
         assert str(excinfo.value) == "No such attribute: _zzz"
 
     @staticmethod
-    def test_run_cqp_attr_ignore(run_cqp: RunCqp) -> None:
-        """Showing a non-existent attribute with `attr_ignore` does not raise and outputs only the CQP version."""
-        result = run_cqp("show +_zzz;", attr_ignore=True)
+    def test_run_cqp_ignore_missing_display_attribute(run_cqp: RunCqp) -> None:
+        """An ignored missing display attribute leaves only the CQP version in the output."""
+        result = run_cqp("show +_zzz;", ignore_missing_display_attributes=True)
 
         assert len(result) == 1
         assert result[0].startswith("CQP version")
@@ -132,22 +132,27 @@ class TestRunCqp:
 
     @staticmethod
     @pytest.mark.parametrize(
-        ("command", "attr_ignore"),
+        ("command", "ignore_missing_display_attributes"),
         [
             ('[zzz="x"];', False),
             ('[word="x"] :: match.zzz="a";', False),
             ("[] within zzz;", False),
             ("show +zzz;", True),
         ],
-        ids=["no_attribute", "attribute_not_defined", "structure_not_defined", "attr_ignore"],
+        ids=["no_attribute", "attribute_not_defined", "structure_not_defined", "missing_display_attribute"],
     )
-    def test_run_cqp_undefined_corpus_after_ignored_error(run_cqp: RunCqp, command: str, attr_ignore: bool) -> None:
+    def test_run_cqp_undefined_corpus_after_ignored_error(
+        run_cqp: RunCqp, command: str, ignore_missing_display_attributes: bool
+    ) -> None:
         """An undefined corpus raises `CQPError` also after an ignored error.
 
         Otherwise, `info` would output the information of the previously selected corpus for the undefined corpus.
         """
         with pytest.raises(CQPError) as excinfo:
-            run_cqp([command, "NOSUCHCORPUS;", "info;"], attr_ignore=attr_ignore)
+            run_cqp(
+                [command, "NOSUCHCORPUS;", "info;"],
+                ignore_missing_display_attributes=ignore_missing_display_attributes,
+            )
 
         assert str(excinfo.value) == "Corpus ``NOSUCHCORPUS'' is undefined"
 
