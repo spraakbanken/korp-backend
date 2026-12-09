@@ -12,7 +12,7 @@ from datetime import date, datetime
 from logging import getLogger
 from operator import itemgetter
 from time import perf_counter
-from typing import Annotated, Any, Literal, TypeAlias
+from typing import Annotated, Any, Literal, TypeAlias, TypeVar
 
 import anyio.to_process
 import anyio.to_thread
@@ -236,7 +236,9 @@ def _digits_only(value: Any) -> str:
     """
     if not value:
         return ""
-    result = "".join(c for c in str(value) if c.isdigit())
+    result = str(value)
+    if not result.isdigit():
+        result = "".join(c for c in result if c.isdigit())
     if not result or not result.strip("0"):
         return ""
     return result
@@ -327,9 +329,7 @@ def shift_period_boundary(value: int, granularity: Granularity, *, subtract: boo
     return _adjust_date(str(value), granularity, subtract=subtract)
 
 
-def _coalesce_token_periods(
-    periods: Iterable[TokenPeriodData], granularity: Granularity
-) -> list[TokenPeriodData]:
+def _coalesce_token_periods(periods: Iterable[TokenPeriodData], granularity: Granularity) -> list[TokenPeriodData]:
     """Combine contiguous dated periods with identical token counts.
 
     Returns:
@@ -822,25 +822,18 @@ def _calculate_series_sweepline(
     return periods
 
 
-def build_token_distribution(
-    timedata: Iterable[Mapping],
-    granularity: Granularity = Granularity.year,
-    include_combined: bool = True,
-    include_per_corpus: bool = True,
-    strategy: params.TimeStrategy = params.TimeStrategy.some_overlaps,
-) -> TokenDistributionData:
-    """Aggregate corpus time intervals into token counts grouped by time period.
+_IntervalKey = TypeVar("_IntervalKey")
 
-    Args:
-        timedata: List of time data dictionaries with keys 'corpus', 'df' (datefrom), 'dt' (dateto), and 'sum' (token
-            count).
-        granularity: Granularity of result.
-        include_combined: Whether to include combined results.
-        include_per_corpus: Whether to include results per corpus.
-        strategy: Strategy for date range matching.
 
-    Returns:
-        The internal token-distribution result containing period records.
+def normalize_token_intervals(
+    timedata: Iterable[tuple[_IntervalKey, Any, Any, Any]],
+    granularity: Granularity,
+    strategy: params.TimeStrategy,
+) -> Iterable[tuple[_IntervalKey, int, int, int]]:
+    """Apply the time matching strategy to each raw interval, preserving its key.
+
+    Yields:
+        The input key, normalized start and end, and token count for each retained interval.
     """
     g_config = _GRANULARITY[granularity]
     digit_len = g_config.digit_len
@@ -850,16 +843,12 @@ def build_token_distribution(
         alt = 1 if len(date) % 2 else 0  # Handle years with three digits
         return int(date[: digit_len - alt])
 
-    intervals: defaultdict[str, list[tuple[int, int, int]]] = defaultdict(list)
-    nodes: defaultdict[str, set[tuple[str, int]]] = defaultdict(set)
-
     datemin = "00000101" if g_config.uses_date_table else "00000101000000"
     datemax = "99991231" if g_config.uses_date_table else "99991231235959"
 
-    for row in timedata:
-        corpus = row["corpus"]
-        datefrom = _digits_only(row["df"])
-        dateto = _digits_only(row["dt"])
+    for key, raw_start, raw_end, count in timedata:
+        datefrom = _digits_only(raw_start)
+        dateto = _digits_only(raw_end)
         datefrom_short = shorten_date(datefrom) if datefrom else 0
         dateto_short = shorten_date(dateto) if dateto else 0
 
@@ -887,51 +876,75 @@ def build_token_distribution(
             if datefrom_short != dateto_short:
                 continue
 
-        interval = (datefrom_short, dateto_short, int(row["sum"]))
+        yield key, datefrom_short, dateto_short, int(count)
+
+
+def build_token_periods(intervals: list[tuple[int, int, int]], granularity: Granularity) -> list[TokenPeriodData]:
+    """Build periods for one series from normalized intervals.
+
+    Returns:
+        Non-overlapping periods with adjacent equal counts coalesced.
+    """
+    nodes = set()
+    for start, end, _ in intervals:
+        nodes.add(("f", start))
+        nodes.add(("t", end))
+    markers = sorted(nodes, key=itemgetter(1, 0))
+    segments = []  # List of (start, end) tuples representing the time buckets to calculate frequency for
+    for start_marker, end_marker in itertools.pairwise(markers):
+        if start_marker[0] == "t":
+            start = _adjust_date(str(start_marker[1]), granularity) if start_marker[1] else 0
+            if start == end_marker[1] and end_marker[0] == "f":
+                continue
+        else:
+            start = start_marker[1]
+
+        end = (
+            0
+            if not end_marker[1]
+            else end_marker[1]
+            if end_marker[0] == "t"
+            else _adjust_date(str(end_marker[1]), granularity, subtract=True)
+        )
+        segments.append((start, end))
+
+    return _coalesce_token_periods(_calculate_series_sweepline(segments, intervals), granularity)
+
+
+def build_token_distribution(
+    timedata: Iterable[Mapping],
+    granularity: Granularity = Granularity.year,
+    include_combined: bool = True,
+    include_per_corpus: bool = True,
+    strategy: params.TimeStrategy = params.TimeStrategy.some_overlaps,
+) -> TokenDistributionData:
+    """Aggregate corpus time intervals into token counts grouped by time period.
+
+    Args:
+        timedata: List of time data dictionaries with keys 'corpus', 'df' (datefrom), 'dt' (dateto), and 'sum' (token
+            count).
+        granularity: Granularity of result.
+        include_combined: Whether to include combined results.
+        include_per_corpus: Whether to include results per corpus.
+        strategy: Strategy for date range matching.
+
+    Returns:
+        The internal token-distribution result containing period records.
+    """
+    rows = ((row["corpus"], row["df"], row["dt"], row["sum"]) for row in timedata)
+    intervals: defaultdict[str, list[tuple[int, int, int]]] = defaultdict(list)
+    combined_intervals: list[tuple[int, int, int]] = []
+    for corpus, start, end, count in normalize_token_intervals(rows, granularity, strategy):
+        interval = (start, end, count)
         if include_combined:
-            intervals["__combined__"].append(interval)
-            nodes["__combined__"].add(("f", datefrom_short))
-            nodes["__combined__"].add(("t", dateto_short))
+            combined_intervals.append(interval)
         if include_per_corpus:
             intervals[corpus].append(interval)
-            nodes[corpus].add(("f", datefrom_short))
-            nodes[corpus].add(("t", dateto_short))
-
-    corpusnodes = {k: sorted(v, key=lambda x: (x[1] or 0, x[0])) for k, v in nodes.items()}
-    corpora_result: dict[str, list[TokenPeriodData]] | None = {} if include_per_corpus else None
-    combined_result: list[TokenPeriodData] | None = [] if include_combined else None
-
-    for corpus, nodes_ in corpusnodes.items():
-        segments = []  # List of (start, end) tuples representing the time buckets to calculate frequency for
-        for start_marker, end_marker in itertools.pairwise(nodes_):
-            if start_marker[0] == "t":
-                start = _adjust_date(str(start_marker[1]), granularity) if start_marker[1] else 0
-                if start == end_marker[1] and end_marker[0] == "f":
-                    continue
-            else:
-                start = start_marker[1]
-
-            end = (
-                0
-                if not end_marker[1]
-                else end_marker[1]
-                if end_marker[0] == "t"
-                else _adjust_date(str(end_marker[1]), granularity, subtract=True)
-            )
-            segments.append((start, end))
-
-        corpus_intervals = intervals[corpus]
-        # Segments are generated from node boundaries sorted by date; therefore start points are monotonic
-        periods = _coalesce_token_periods(_calculate_series_sweepline(segments, corpus_intervals), granularity)
-
-        if include_combined and corpus == "__combined__":
-            combined_result = periods
-        else:
-            assert corpora_result is not None
-            corpora_result[corpus] = periods
 
     return TokenDistributionData(
         granularity=granularity,
-        corpora=corpora_result,
-        combined=combined_result,
+        corpora={corpus: build_token_periods(rows, granularity) for corpus, rows in intervals.items()}
+        if include_per_corpus
+        else None,
+        combined=build_token_periods(combined_intervals, granularity) if include_combined else None,
     )

@@ -3,7 +3,7 @@
 import dataclasses
 import itertools
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import AsyncGenerator, AsyncIterator, Collection, Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -1459,6 +1459,46 @@ def _time_statistics(
     return result
 
 
+def _frequency_time_rows(lines: Iterable[str], granularity: params.Granularity) -> Iterable[tuple[int, str, str, int]]:
+    """Read and parse raw date spans and counts from CQP output lines.
+
+    Yields:
+        The query index, start and end dates, and count from each CQP row.
+    """
+    query_no = 0
+    include_time = granularity in {granularity.hour, granularity.minute, granularity.second}
+    for line in lines:
+        if line == cqp.END_OF_LINE:
+            query_no += 1
+            continue
+        count, values = line.lstrip().split(" ", 1)
+        if include_time:
+            datefrom, timefrom, dateto, timeto = values.strip(" ").split("\t")
+            start = datefrom.partition(" ")[0] + timefrom.partition(" ")[0]
+            end = dateto.partition(" ")[0] + timeto.partition(" ")[0]
+        else:
+            datefrom, dateto = values.strip(" ").split("\t")
+            start = datefrom.partition(" ")[0]
+            end = dateto.partition(" ")[0]
+        yield query_no, start, end, int(count)
+
+
+def _frequency_time_periods(
+    counts: list[Counter[tuple[int, int]]], granularity: params.Granularity
+) -> list[list[token_distribution.TokenPeriodData]]:
+    """Build hit periods for the main query and each subquery.
+
+    Returns:
+        A list of hit period lists in query order.
+    """
+    return [
+        token_distribution.build_token_periods(
+            [(start, end, count) for (start, end), count in query_counts.items()], granularity
+        )
+        for query_counts in counts
+    ]
+
+
 async def _frequencies_time_stream(
     ctx: CtxDep,
     request_state: _FrequencyTimeRequestState,
@@ -1533,9 +1573,12 @@ async def _frequencies_time_stream(
         yield result
         return
 
-    ns = utils.Namespace()
-    total_rows = [[] for _ in range(len(frequency_params.subcqp) + 1)]
-    ns.total_size = 0
+    query_count = len(frequency_params.subcqp) + 1
+    combined_counts: list[Counter[tuple[int, int]]] = (
+        [Counter() for _ in range(query_count)] if include_combined else []
+    )
+    corpus_search_periods: dict[str, list[list[token_distribution.TokenPeriodData]]] = {}
+    total_size = 0
 
     progress_completed = 0
     if stream:
@@ -1548,43 +1591,42 @@ async def _frequencies_time_stream(
     limiter = CapacityLimiter(settings.PARALLEL_THREADS)
     send, receive = anyio.create_memory_object_stream(0)
 
-    async def _worker(corpus: str, send_channel: anyio.abc.ObjectSendStream) -> None:  # type: ignore
-        """Worker function to run count query in thread.
+    def count_corpus(
+        corpus: str,
+    ) -> tuple[list[Counter[tuple[int, int]]], list[list[token_distribution.TokenPeriodData]], int]:
+        try:
+            lines, _, corpus_size = frequency_query_worker(
+                corpus=corpus,
+                cqp_query=frequency_params.cqp_query,
+                group_by=group_by,
+                within=frequency_params.within[corpus],
+                expand_prequeries=frequency_params.expand_prequeries,
+                use_cache=ctx.common.cache,
+                cache_max=settings.CACHE_MAX_STATS,
+                abort_signal=abort_signal,
+                ctx=ctx,
+            )
+        except Exception as error:
+            if f"Can't find attribute ``{DATEFROM}''" in str(error):
+                # A corpus without the date attribute has no hit periods.
+                return [Counter() for _ in combined_counts], [], 0
+            raise cqp.CQPError(str(error)) from error
 
-        Args:
-            corpus: The corpus to query.
-            send_channel: The channel to send results back.
+        counts: list[Counter[tuple[int, int]]] = [Counter() for _ in range(query_count)]
+        for query_no, start, end, count in token_distribution.normalize_token_intervals(
+            _frequency_time_rows(lines, granularity), granularity, strategy
+        ):
+            counts[query_no][start, end] += count
+        del lines
+        periods = _frequency_time_periods(counts, granularity) if include_per_corpus else []
+        return counts if include_combined else [], periods, corpus_size
 
-        Raises:
-            CQPError: If the CQP query fails.
-        """
+    async def _worker(corpus: str, send_channel: anyio.abc.ObjectSendStream) -> None:
         async with send_channel:
             if abort_signal and abort_signal.is_set():
                 return
-            try:
-                lines, _, corpus_size = await anyio.to_thread.run_sync(  # type: ignore
-                    partial(  # Use partial to be able to pass keyword arguments
-                        frequency_query_worker,
-                        corpus=corpus,
-                        cqp_query=frequency_params.cqp_query,
-                        group_by=group_by,
-                        within=frequency_params.within[corpus],
-                        expand_prequeries=frequency_params.expand_prequeries,
-                        use_cache=ctx.common.cache,
-                        cache_max=settings.CACHE_MAX_STATS,
-                        abort_signal=abort_signal,
-                        ctx=ctx,
-                    ),
-                    limiter=limiter,
-                )
-            except Exception as e:
-                if f"Can't find attribute ``{DATEFROM}''" in str(e):
-                    # Corpus lacks date attributes required for frequency time series; treat as no rows
-                    await send_channel.send((corpus, (), 0))
-                    return
-                raise cqp.CQPError(str(e)) from e
-
-            await send_channel.send((corpus, lines, corpus_size))
+            counts, periods, corpus_size = await anyio.to_thread.run_sync(count_corpus, corpus, limiter=limiter)
+            await send_channel.send((corpus, counts, periods, corpus_size))
 
     async with anyio.create_task_group() as tg:
         for c in frequency_params.corpora:
@@ -1592,33 +1634,12 @@ async def _frequencies_time_stream(
 
         await send.aclose()  # Close the original send channel
 
-        async for c, lines, corpus_size in receive:
-            ns.total_size += corpus_size
-
-            query_no = 0
-            for line in lines:
-                if line == cqp.END_OF_LINE:
-                    query_no += 1
-                    continue
-                count, values = line.lstrip().split(" ", 1)
-                values = values.strip(" ")
-                if granularity in {granularity.hour, granularity.minute, granularity.second}:
-                    datefrom, timefrom, dateto, timeto = values.split("\t")
-                    # Only use the value from the first token
-                    timefrom = timefrom.split(" ")[0]
-                    timeto = timeto.split(" ")[0]
-                else:
-                    datefrom, dateto = values.split("\t")
-                    timefrom = ""
-                    timeto = ""
-
-                # Only use the value from the first token
-                datefrom = datefrom.split(" ")[0]
-                dateto = dateto.split(" ")[0]
-
-                total_rows[query_no].append(
-                    {"corpus": c, "df": datefrom + timefrom, "dt": dateto + timeto, "sum": int(count)}
-                )
+        async for c, counts, periods, corpus_size in receive:
+            total_size += corpus_size
+            for combined, corpus_counts in zip(combined_counts, counts, strict=True):
+                combined.update(corpus_counts)
+            if periods:
+                corpus_search_periods[c] = periods
 
             if stream:
                 progress_completed += 1
@@ -1637,41 +1658,34 @@ async def _frequencies_time_stream(
         validated_date_range=request_state.date_range,
     )
 
-    search_timedata: list[token_distribution.TokenDistributionData] = []
-    for total_row in total_rows:
-        temp = token_distribution.build_token_distribution(total_row, granularity=granularity, strategy=strategy)
-        search_timedata.append(temp)
-
     if include_per_corpus:
         assert corpus_timedata.corpora is not None
+        empty_periods: list[list[token_distribution.TokenPeriodData]] = [[] for _ in range(query_count)]
         for c in frequency_params.corpora:
             corpus_periods = corpus_timedata.corpora.get(c, [])
-            result["corpora"][c] = []
-            for i, search_distribution in enumerate(search_timedata):
-                assert search_distribution.corpora is not None
-                result["corpora"][c].append(
-                    _time_statistics(
-                        corpus_periods,
-                        search_distribution.corpora.get(c, []),
-                        granularity,
-                        cqp_query=frequency_params.subcqp[i - 1] if i > 0 else None,
-                    )
+            result["corpora"][c] = [
+                _time_statistics(
+                    corpus_periods,
+                    search_periods,
+                    granularity,
+                    cqp_query=frequency_params.subcqp[i - 1] if i > 0 else None,
                 )
+                for i, search_periods in enumerate(corpus_search_periods.get(c, empty_periods))
+            ]
 
     if include_combined:
         assert corpus_timedata.combined is not None
-        result["combined"] = []
-        for i, search_distribution in enumerate(search_timedata):
-            assert search_distribution.combined is not None
-            result["combined"].append(
-                _time_statistics(
-                    corpus_timedata.combined,
-                    search_distribution.combined,
-                    granularity,
-                    combined_total_size=ns.total_size,
-                    cqp_query=frequency_params.subcqp[i - 1] if i > 0 else None,
-                )
+        combined_search_periods = await anyio.to_thread.run_sync(_frequency_time_periods, combined_counts, granularity)
+        result["combined"] = [
+            _time_statistics(
+                corpus_timedata.combined,
+                search_periods,
+                granularity,
+                combined_total_size=total_size,
+                cqp_query=frequency_params.subcqp[i - 1] if i > 0 else None,
             )
+            for i, search_periods in enumerate(combined_search_periods)
+        ]
 
     yield result
 
