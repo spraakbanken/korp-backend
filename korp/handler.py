@@ -846,6 +846,18 @@ def api_handler(
                 return response
 
             queue: asyncio.Queue[Any] = asyncio.Queue()
+            disconnected = object()
+
+            async def watch_disconnect() -> None:
+                """Watch for client disconnects and signal the producer to abort."""
+                try:
+                    while (await request.receive())["type"] != "http.disconnect":
+                        pass
+                except Exception as exc:
+                    await queue.put(exc)
+                else:
+                    abort.set()
+                    await queue.put(disconnected)
 
             async def producer() -> None:
                 """Push fragments into asyncio queue.
@@ -905,6 +917,9 @@ def api_handler(
                     await queue.put(None)  # Sentinel to indicate end of stream
 
             async def body_iter_stream() -> AsyncIterator[bytes]:
+                # On older ASGI versions, Starlette has its own background listener for disconnects.
+                spec_version = tuple(map(int, request.scope.get("asgi", {}).get("spec_version", "2.0").split(".")))
+                disconnect_task = asyncio.create_task(watch_disconnect()) if spec_version >= (2, 4) else None
                 producer_task = asyncio.create_task(producer())
                 finished = False
                 ok = True
@@ -913,12 +928,11 @@ def api_handler(
                         try:
                             item = await asyncio.wait_for(queue.get(), timeout=keepalive_seconds)
                         except TimeoutError:
-                            # Check disconnect only when idle to avoid false positives
-                            if await request.is_disconnected():
-                                abort.set()
-                                return
                             yield b'{"event": "keepalive"}\n'
                             continue
+
+                        if item is disconnected:
+                            return
 
                         if item is None:
                             # End of stream
@@ -953,6 +967,8 @@ def api_handler(
                     if not finished:
                         # If we're exiting for non-cancel reasons, also set abort to stop work
                         abort.set()
+                    if disconnect_task is not None:
+                        disconnect_task.cancel()
                     producer_task.cancel()
                     elapsed = time.perf_counter() - start
                     if slow_request_threshold > 0 and elapsed >= slow_request_threshold:
@@ -960,6 +976,9 @@ def api_handler(
                     await stop_watchdog()
                     with contextlib.suppress(asyncio.CancelledError, Exception):
                         await producer_task
+                    if disconnect_task is not None:
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await disconnect_task
 
             resp = StreamingResponse(body_iter_stream(), media_type="application/x-ndjson")
 
