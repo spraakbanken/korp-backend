@@ -91,6 +91,7 @@ Version 9 is a breaking rewrite of the backend and its HTTP API.
 - Attribute-value responses always include every requested attribute.
 - Cache refresh moved from `GET|POST /cache` to `POST /admin/cache/refresh` and now reports whether server-side caching
   is enabled.
+- `/concordance` returns `hits_by_corpus` in the order of `corpus_order`.
 
 ### Fixed
 

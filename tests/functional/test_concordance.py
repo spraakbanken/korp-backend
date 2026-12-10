@@ -1,5 +1,7 @@
 """Pytest tests for the Korp `/concordance` endpoint."""
 
+import base64
+import zlib
 from collections.abc import Callable
 
 import pytest
@@ -127,6 +129,19 @@ def _kwic_hits(data: dict) -> list[tuple[str, int]]:
     return [(row["corpus"], row["matches"][0]["position"]) for row in data["kwic"]]
 
 
+def _decode_pagination_state(pagination_state: str) -> list[str]:
+    """Return the checksum and the `corpus:hits` items of `pagination_state` as a list.
+
+    Independent of `concordance._decode_pagination_state`, so that the tests do not rely on the code they test.
+    """
+    return zlib.decompress(base64.urlsafe_b64decode(pagination_state)).decode().split(";")
+
+
+def _encode_pagination_state(items: list[str]) -> str:
+    """Return `pagination_state` encoded from the checksum and the `corpus:hits` items in `items`."""
+    return base64.urlsafe_b64encode(zlib.compress(";".join(items).encode())).decode()
+
+
 # The corpora of the requests in an order other than the sorted one, and the same corpora sorted
 _REQUEST_CORPORA = ("testcorpus5", "testcorpus")
 _SORTED_CORPORA = tuple(sorted(_REQUEST_CORPORA))
@@ -158,6 +173,28 @@ class TestConcordanceCorpusOrder:
 
         assert data["corpus_order"] == [first, second]
         assert _kwic_hits(data) == [(first, 5), (first, 6), (second, 0), (second, 1)]
+
+    @staticmethod
+    def test_corpus_order_page_from_pagination_state(concordance_testcorpus: Callable[..., dict]) -> None:
+        """Test that the results follow the sorted corpus order even if `pagination_state` has the corpora reversed.
+
+        Request a page of results crossing the boundary of two corpora with the reversed `pagination_state` of the
+        first page. Test the KWIC rows, `hits_by_corpus` and the corpora in the returned `pagination_state`. The
+        checksum in `pagination_state` does not depend on the order of the corpora.
+        """
+        first, second = _SORTED_CORPORA
+        params = {"corpora": ",".join(_REQUEST_CORPORA), "limit": "4"}
+        pagination_state = concordance_testcorpus("[]", params)["pagination_state"]
+        checksum, *hits = _decode_pagination_state(pagination_state)
+        params["pagination_state"] = _encode_pagination_state([checksum, *reversed(hits)])
+        data = concordance_testcorpus("[]", {**params, "offset": "5", "debug": "true"})
+
+        assert data["debug"].get("pagination_state_read")
+        assert "pagination_state_checksum_mismatch" not in data["debug"]
+        assert _kwic_hits(data) == [(first, 5), (first, 6), (second, 0), (second, 1)]
+        assert list(data["hits_by_corpus"]) == list(_SORTED_CORPORA)
+        _, *hits = _decode_pagination_state(data["pagination_state"])
+        assert [corpus_hits.partition(":")[0] for corpus_hits in hits] == list(_SORTED_CORPORA)
 
     def test_corpus_order_duplicates_removed(self, concordance_testcorpus: Callable[..., dict]) -> None:
         """Test that duplicate corpora are removed."""
