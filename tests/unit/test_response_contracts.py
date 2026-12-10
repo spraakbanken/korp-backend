@@ -160,6 +160,17 @@ def test_representative_request_schema_fields() -> None:
     relation_request = schemas["DependencyRelationsRequest"]
 
     assert concordance_request["required"] == ["corpora"]
+    assert concordance_request["properties"]["sort_corpora"]["type"] == "boolean"
+    assert "default" not in concordance_request["properties"]["sort_corpora"]
+    assert [name for name, schema in schemas.items() if "sort_corpora" in schema.get("properties", {})] == [
+        "ConcordanceRequest"
+    ]
+    assert [
+        (path, method)
+        for path, item in openapi["paths"].items()
+        for method, operation in item.items()
+        if any(parameter["name"] == "sort_corpora" for parameter in operation.get("parameters", []))
+    ] == [("/concordance", "get")]
     assert concordance_request["properties"]["cqp"]["type"] == "array"
     assert concordance_request["properties"]["query"]["type"] == "array"
     assert concordance_request["properties"]["query_language"]["type"] == "array"

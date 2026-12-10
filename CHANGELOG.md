@@ -28,6 +28,8 @@ Version 9 is a breaking rewrite of the backend and its HTTP API.
 - Added support for query translation plugins. See
   [docs/query-translation-plugins.md](docs/query-translation-plugins.md) for details.
 - Added `ALLOW_CACHE_BYPASS` (default `false`) to control whether requests can bypass server caching with `cache=false`.
+- Added `sort_corpora` to `/concordance` and `CONCORDANCE_SORT_CORPORA_DEFAULT` (default `true`), so that concordances
+  can follow the order of the corpora in the request instead of their sorted order.
 
 ### Changed
 

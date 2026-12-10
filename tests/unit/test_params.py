@@ -5,13 +5,20 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from korp import utils
 from korp.api import params
-from korp.api.routers import attribute_values, frequencies, query
+from korp.api.routers import attribute_values, concordance, frequencies, query
+from korp.config import settings
 
 
 class M(BaseModel):
     """Model for testing CorporaParam parsing."""
 
     corpora: params.CorporaParam
+
+
+class U(BaseModel):
+    """Model for testing `UnsortedCorporaParam` parsing."""
+
+    corpora: concordance.UnsortedCorporaParam
 
 
 class TestCorporaParam:
@@ -77,6 +84,70 @@ class TestCorporaParam:
         """Reject corpus IDs outside the CQP identifier syntax."""
         with pytest.raises(ValidationError):
             M.model_validate({"corpora": [corpus]})
+
+
+class TestUnsortedCorporaParam:
+    """Tests for the `UnsortedCorporaParam` type of `/concordance`."""
+
+    @staticmethod
+    def test_unsorted_corpora_param_order() -> None:
+        """Assert that corpus names keep their order, are converted to lowercase and lose duplicates."""
+        u = U.model_validate({"corpora": ["C", "a", "B", "A", "c"]})
+        assert u.corpora == ["c", "a", "b"]
+
+    @staticmethod
+    def test_unsorted_corpora_param_split_comma() -> None:
+        """Assert that we handle both comma-separated corpora and multiple corpus parameters."""
+        u = U.model_validate({"corpora": ["C,a", "b"]})
+        assert u.corpora == ["c", "a", "b"]
+
+    @staticmethod
+    @pytest.mark.parametrize("corpora", [[], ""])
+    def test_unsorted_corpora_param_empty(corpora: list[str] | str) -> None:
+        """Assert that an empty corpora parameter raises a validation error."""
+        with pytest.raises(ValidationError):
+            U.model_validate({"corpora": corpora})
+
+    @staticmethod
+    def test_unsorted_corpora_param_invalid_id() -> None:
+        """Reject corpus IDs outside the CQP identifier syntax."""
+        with pytest.raises(ValidationError):
+            U.model_validate({"corpora": ["b", "corpus.v1"]})
+
+
+class TestConcordanceSortCorpora:
+    """Tests for sorting `corpora` in `ConcordanceRequest` according to `sort_corpora`."""
+
+    @staticmethod
+    @pytest.mark.parametrize(
+        ("setting", "sort_corpora", "expected"),
+        [
+            (True, None, ["a", "b"]),
+            (True, True, ["a", "b"]),
+            (True, False, ["b", "a"]),
+            (False, None, ["b", "a"]),
+            (False, True, ["a", "b"]),
+            (False, False, ["b", "a"]),
+        ],
+    )
+    def test_sort_corpora(
+        monkeypatch: pytest.MonkeyPatch, setting: bool, sort_corpora: bool | None, expected: list[str]
+    ) -> None:
+        """Assert that `corpora` is sorted if `sort_corpora` is true, or if it is omitted and the setting is true."""
+        monkeypatch.setattr(settings, "CONCORDANCE_SORT_CORPORA_DEFAULT", setting)
+        request = concordance.ConcordanceRequest.model_validate(
+            {"corpora": ["B", "a", "b"], "cqp": ["[]"], "sort_corpora": sort_corpora}
+        )
+        assert request.corpora == expected
+
+    @staticmethod
+    def test_sort_corpora_query() -> None:
+        """Assert that converting a GET query with `sort_corpora=false` to a request keeps the order of `corpora`."""
+        get_query = concordance.ConcordanceQuery.model_validate(
+            {"corpora": "B,a,b", "cqp": ["[]"], "sort_corpora": "false"}
+        )
+        assert get_query.corpora == ["b", "a"]
+        assert get_query.to_request(concordance.ConcordanceRequest).corpora == ["b", "a"]
 
 
 def test_corpus_context() -> None:

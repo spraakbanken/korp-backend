@@ -60,6 +60,10 @@ class Settings(BaseSettings):
     # The maximum number of search results that can be returned per query (0 = no limit)
     MAX_KWIC_ROWS: int = 0
 
+    # Default for sort_corpora in concordances (/concordance): whether results follow the sorted order of the corpora
+    # (True) or their order in the request (False)
+    CONCORDANCE_SORT_CORPORA_DEFAULT: bool = True
+
     # Suffix to remove from selected statistics attributes. Matches one suffix at a time.
     STRIP_SUFFIX_PATTERN: str = r":-?[0-9]+(?:\.[0-9]+)?$"
 
