@@ -122,6 +122,51 @@ class TestConcordance:
         assert "Corpus ``unquoted'' is undefined" in data["detail"]
 
 
+def _kwic_hits(data: dict) -> list[tuple[str, int]]:
+    """Return the corpus and the corpus position of the match of each KWIC row in `data`."""
+    return [(row["corpus"], row["matches"][0]["position"]) for row in data["kwic"]]
+
+
+# The corpora of the requests in an order other than the sorted one, and the same corpora sorted
+_REQUEST_CORPORA = ("testcorpus5", "testcorpus")
+_SORTED_CORPORA = tuple(sorted(_REQUEST_CORPORA))
+
+
+class TestConcordanceCorpusOrder:
+    """Tests for the order of corpora in `/concordance` results.
+
+    The corpora testcorpus and testcorpus5 have 7 tokens each, so the CQP query `[]` (any token) has a hit at each
+    corpus position 0-6 in both.
+    """
+
+    # The number of tokens in each corpus
+    corpus_size = 7
+
+    def test_corpus_order(self, concordance_testcorpus: Callable[..., dict]) -> None:
+        """Test that the corpora in the results are in sorted order."""
+        data = concordance_testcorpus("[]", {"corpora": ",".join(_REQUEST_CORPORA), "limit": "14"})
+
+        assert data["corpus_order"] == list(_SORTED_CORPORA)
+        assert list(data["hits_by_corpus"]) == list(_SORTED_CORPORA)
+        assert _kwic_hits(data) == [(corpus, pos) for corpus in _SORTED_CORPORA for pos in range(self.corpus_size)]
+
+    @staticmethod
+    def test_corpus_order_page(concordance_testcorpus: Callable[..., dict]) -> None:
+        """Test that a page of results crossing the boundary of two corpora follows the sorted corpus order."""
+        first, second = _SORTED_CORPORA
+        data = concordance_testcorpus("[]", {"corpora": ",".join(_REQUEST_CORPORA), "limit": "4", "offset": "5"})
+
+        assert data["corpus_order"] == [first, second]
+        assert _kwic_hits(data) == [(first, 5), (first, 6), (second, 0), (second, 1)]
+
+    def test_corpus_order_duplicates_removed(self, concordance_testcorpus: Callable[..., dict]) -> None:
+        """Test that duplicate corpora are removed."""
+        data = concordance_testcorpus("[]", {"corpora": "testcorpus,TESTCORPUS"})
+
+        assert data["corpus_order"] == ["testcorpus"]
+        assert data["total_hits"] == self.corpus_size
+
+
 class TestConcordanceSample:
     """Tests for `/concordance/sample`."""
 
