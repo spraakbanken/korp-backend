@@ -404,7 +404,9 @@ class ConcordanceResponse(schemas.CommonResponse):
 
     total_hits: int = Field(..., description="Total number of hits across all selected corpora.", examples=[1422])
     hits_by_corpus: dict[str, int] = Field(
-        ..., description="Number of hits grouped by corpus.", examples=[{"romi": 1135, "suc3": 287}]
+        ...,
+        description="Number of hits grouped by corpus, in the order of `corpus_order`.",
+        examples=[{"romi": 1135, "suc3": 287}],
     )
     corpus_order: list[str] = Field(
         ...,
@@ -882,6 +884,11 @@ async def perform_query(
 
     if ctx.common.debug:
         debug["cqp"] = cqp_query
+
+    # Return hit counts, and save them in pagination_state, in the order of the corpora: otherwise, they would follow
+    # the completion order of the parallel queries or the order in the pagination_state of the request. A corpus may
+    # lack a count if the client has disconnected, as a parallel worker that starts after that returns without one.
+    hits_by_corpus = {corpus: hits_by_corpus[corpus] for corpus in corpora if corpus in hits_by_corpus}
 
     result["total_hits"] = total_hits
     result["hits_by_corpus"] = hits_by_corpus
