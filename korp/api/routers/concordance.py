@@ -12,13 +12,13 @@ from collections.abc import AsyncGenerator, Iterable, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Literal, TypeAlias, cast
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Self, TypeAlias, cast
 
 import anyio
 import anyio.to_thread
 from anyio import CapacityLimiter
 from fastapi import APIRouter, Query
-from pydantic import BeforeValidator, Field
+from pydantic import AfterValidator, BeforeValidator, Field, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 from korp import auth, caching, cqp, handler, query_translation, utils
@@ -44,10 +44,10 @@ annotations selected through positional CWB attributes in `attributes`, optional
 `struct_attributes`, and the match position inside the returned context. Each token has a `word` field and an
 `attributes` object containing its other requested positional annotations; inline structural spans use `structs`.
 
-Results are grouped by corpus and returned in `corpus_order`; sorting is also done within each corpus, not globally
-across all selected corpora. Use `offset` and `limit` for pagination. The response includes `total_hits`, a
-`hits_by_corpus` mapping, and a `pagination_state` value that can be sent back with later pages of the same query to
-avoid recalculating hit distribution across corpora.
+Results are grouped by corpus and returned in `corpus_order`, whose order depends on `sort_corpora`. Sorting with `sort`
+is done within each corpus, not globally across all selected corpora. Use `offset` and `limit` for pagination. The
+response includes `total_hits`, a `hits_by_corpus` mapping, and a `pagination_state` value that can be sent back with
+later pages of the same query to avoid recalculating hit distribution across corpora.
 
 A corpus contributes zero hits if a query uses a search attribute that the corpus lacks.
 
@@ -111,6 +111,37 @@ query, not the full set of selected corpora.
 When `stream=true`, this route emits `progress` events for each corpus searched. As the route stops at the first corpus
 with a hit, the result may be returned before every corpus is queried.
 """
+
+# Corpus ids without duplicates in the order of the request; `ConcordanceRequest` sorts them according to
+# `sort_corpora` and `CONCORDANCE_SORT_CORPORA_DEFAULT`
+UnsortedCorporaParam: TypeAlias = Annotated[
+    list[params.CorpusId],
+    Query(
+        description=(
+            "Corpus ids to query. Corpus ids are case-insensitive and normalized to lowercase. Duplicates are removed. "
+            "Whether the results follow the sorted order of the corpora or their order in the request depends on "
+            "`sort_corpora`."
+        ),
+        examples=[["romi", "suc3"]],
+        min_length=1,
+    ),
+    BeforeValidator(utils.split_csv),
+    AfterValidator(lambda v: list(dict.fromkeys(utils.normalize_corpus_id(x) for x in v))),
+]
+
+SortCorporaParam: TypeAlias = Annotated[
+    bool | SkipJsonSchema[None],
+    Query(
+        description=(
+            "Whether the KWIC rows, `corpus_order`, `hits_by_corpus` and the `corpora` list of the initial progress "
+            "event follow the sorted order of `corpora` (`true`) or their order in the request (`false`). The order "
+            "also determines which hits a page selected with `offset` and `limit` contains. Unrelated to the `sort` "
+            "parameter. If omitted, the server setting `CONCORDANCE_SORT_CORPORA_DEFAULT` (`true` by default) is "
+            "used. Clients that depend on the order should send `sort_corpora` explicitly. Duplicate corpora are "
+            "always removed."
+        ),
+    ),
+]
 
 LeftContextParam: TypeAlias = Annotated[
     list[params.CorpusContext] | SkipJsonSchema[None],
@@ -252,7 +283,8 @@ class ConcordanceRequest(query_translation.SearchQueryRequest):
     )
     json_array_fields_allowing_commas = frozenset({"cqp_query", "query", "query_language"})
 
-    corpora: params.CorporaParam
+    corpora: UnsortedCorporaParam
+    sort_corpora: SortCorporaParam = None
     offset: OffsetParam = 0
     limit: LimitParam = 10
     attributes: AttributesParam = ("word",)
@@ -269,6 +301,18 @@ class ConcordanceRequest(query_translation.SearchQueryRequest):
     context: params.ContextParam = None
     expand_prequeries: params.ExpandPrequeriesParam = True
     pagination_state: PaginationStateParam = None
+
+    @model_validator(mode="after")
+    def apply_sort_corpora(self) -> Self:
+        """Sort `corpora` if `sort_corpora` is true, or if it is omitted and `CONCORDANCE_SORT_CORPORA_DEFAULT` is true.
+
+        Returns:
+            The request with `corpora` possibly sorted.
+        """
+        sort_corpora = settings.CONCORDANCE_SORT_CORPORA_DEFAULT if self.sort_corpora is None else self.sort_corpora
+        if sort_corpora:
+            self.corpora = sorted(self.corpora)
+        return self
 
 
 class ConcordanceSampleRequest(query_translation.SearchQueryRequest):
@@ -404,11 +448,16 @@ class ConcordanceResponse(schemas.CommonResponse):
 
     total_hits: int = Field(..., description="Total number of hits across all selected corpora.", examples=[1422])
     hits_by_corpus: dict[str, int] = Field(
-        ..., description="Number of hits grouped by corpus.", examples=[{"romi": 1135, "suc3": 287}]
+        ...,
+        description="Number of hits grouped by corpus, in the order of `corpus_order`.",
+        examples=[{"romi": 1135, "suc3": 287}],
     )
     corpus_order: list[str] = Field(
         ...,
-        description="Order in which corpora are represented in the grouped result.",
+        description=(
+            "Order in which corpora are represented in the grouped result: the requested corpora without duplicates, "
+            "in the order selected by `sort_corpora`."
+        ),
         examples=[["romi", "suc3"]],
     )
     kwic: list[KWICRow] = Field(..., description="Returned KWIC rows for the requested page.")
@@ -634,7 +683,8 @@ async def perform_query(
 
     result: dict[str, Any] = {"kwic": []}
 
-    # Checksum for whole query, used to verify pagination_state from the client
+    # Checksum for whole query, used to verify pagination_state from the client. The corpora are sorted, as the saved
+    # hit counts are per corpus and thus valid for any order of the corpora.
     checksum = utils.get_hash(
         (sorted(corpora), cqp_query, sorted(within.items()), max_hits_per_corpus, expand_prequeries, free_order)
     )
@@ -882,6 +932,11 @@ async def perform_query(
 
     if ctx.common.debug:
         debug["cqp"] = cqp_query
+
+    # Return hit counts, and save them in pagination_state, in the order of the corpora: otherwise, they would follow
+    # the completion order of the parallel queries or the order in the pagination_state of the request. A corpus may
+    # lack a count if the client has disconnected, as a parallel worker that starts after that returns without one.
+    hits_by_corpus = {corpus: hits_by_corpus[corpus] for corpus in corpora if corpus in hits_by_corpus}
 
     result["total_hits"] = total_hits
     result["hits_by_corpus"] = hits_by_corpus

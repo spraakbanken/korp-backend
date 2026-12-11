@@ -1,8 +1,18 @@
 """Pytest tests for the Korp `/concordance` endpoint."""
 
+import base64
+import json
+import zlib
 from collections.abc import Callable
+from http import HTTPStatus
+from typing import TypeAlias
 
 import pytest
+from fastapi.testclient import TestClient
+
+from korp.api.routers import concordance
+from korp.config import settings
+from tests.testutils import validate_ndjson_contract
 
 
 @pytest.fixture
@@ -120,6 +130,151 @@ class TestConcordance:
 
         assert data["code"] == "cqp_error"
         assert "Corpus ``unquoted'' is undefined" in data["detail"]
+
+
+def _kwic_hits(data: dict) -> list[tuple[str, int]]:
+    """Return the corpus and the corpus position of the match of each KWIC row in `data`."""
+    return [(row["corpus"], row["matches"][0]["position"]) for row in data["kwic"]]
+
+
+def _decode_pagination_state(pagination_state: str) -> list[str]:
+    """Return the checksum and the `corpus:hits` items of `pagination_state` as a list.
+
+    Independent of `concordance._decode_pagination_state`, so that the tests do not rely on the code they test.
+    """
+    return zlib.decompress(base64.urlsafe_b64decode(pagination_state)).decode().split(";")
+
+
+def _encode_pagination_state(items: list[str]) -> str:
+    """Return `pagination_state` encoded from the checksum and the `corpus:hits` items in `items`."""
+    return base64.urlsafe_b64encode(zlib.compress(";".join(items).encode())).decode()
+
+
+# The corpora of the requests in an order other than the sorted one, and the same corpora sorted
+_REQUEST_CORPORA = ("testcorpus5", "testcorpus")
+_SORTED_CORPORA = tuple(sorted(_REQUEST_CORPORA))
+
+# Query parameters, Korp configuration and the expected order of the corpora
+CorpusOrderCase: TypeAlias = tuple[dict, dict, list[str]]
+
+
+@pytest.fixture(
+    params=[
+        pytest.param(({}, {}, _SORTED_CORPORA), id="default"),
+        pytest.param(({"sort_corpora": "false"}, {}, _REQUEST_CORPORA), id="sort_corpora=false"),
+        pytest.param(
+            ({}, {"CONCORDANCE_SORT_CORPORA_DEFAULT": False}, _REQUEST_CORPORA),
+            id="CONCORDANCE_SORT_CORPORA_DEFAULT=False",
+        ),
+    ]
+)
+def corpus_order_case(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> CorpusOrderCase:
+    """Return query parameters and Korp configuration for sorting corpora, and the expected order of the corpora.
+
+    The query parameters include `corpora` with the corpora in `_REQUEST_CORPORA`.
+    """
+    # `create_app` changes the global settings, so restore `CONCORDANCE_SORT_CORPORA_DEFAULT` after the test
+    monkeypatch.setattr(settings, "CONCORDANCE_SORT_CORPORA_DEFAULT", settings.CONCORDANCE_SORT_CORPORA_DEFAULT)
+    params, config, expected_corpora = request.param
+    return {"corpora": ",".join(_REQUEST_CORPORA), **params}, config, list(expected_corpora)
+
+
+class TestConcordanceCorpusOrder:
+    """Tests for the order of corpora in `/concordance` results.
+
+    The corpora testcorpus and testcorpus5 have 7 tokens each, so the CQP query `[]` (any token) has a hit at each
+    corpus position 0-6 in both.
+    """
+
+    # The number of tokens in each corpus
+    corpus_size = 7
+
+    def test_corpus_order(
+        self, concordance_testcorpus: Callable[..., dict], corpus_order_case: CorpusOrderCase
+    ) -> None:
+        """Test that the corpora in the results are in the expected order."""
+        params, config, expected_corpora = corpus_order_case
+        data = concordance_testcorpus("[]", {**params, "limit": "14"}, config)
+
+        assert data["corpus_order"] == expected_corpora
+        assert list(data["hits_by_corpus"]) == expected_corpora
+        assert _kwic_hits(data) == [(corpus, pos) for corpus in expected_corpora for pos in range(self.corpus_size)]
+
+    @staticmethod
+    def test_corpus_order_page(concordance_testcorpus: Callable[..., dict], corpus_order_case: CorpusOrderCase) -> None:
+        """Test that a page of results crossing the boundary of two corpora follows the expected corpus order."""
+        params, config, (first, second) = corpus_order_case
+        data = concordance_testcorpus("[]", {**params, "limit": "4", "offset": "5"}, config)
+
+        assert data["corpus_order"] == [first, second]
+        assert _kwic_hits(data) == [(first, 5), (first, 6), (second, 0), (second, 1)]
+
+    @staticmethod
+    def test_corpus_order_page_from_pagination_state(
+        concordance_testcorpus: Callable[..., dict], corpus_order_case: CorpusOrderCase
+    ) -> None:
+        """Test that the results follow the expected corpus order even if `pagination_state` has the corpora reversed.
+
+        Request a page of results crossing the boundary of two corpora with the reversed `pagination_state` of the
+        first page. Test the KWIC rows, `hits_by_corpus` and the corpora in the returned `pagination_state`. The
+        checksum in `pagination_state` does not depend on the order of the corpora.
+        """
+        params, config, expected_corpora = corpus_order_case
+        first, second = expected_corpora
+        params = {**params, "limit": "4"}
+        pagination_state = concordance_testcorpus("[]", params, config)["pagination_state"]
+        checksum, *hits = _decode_pagination_state(pagination_state)
+        params["pagination_state"] = _encode_pagination_state([checksum, *reversed(hits)])
+        data = concordance_testcorpus("[]", {**params, "offset": "5", "debug": "true"}, config)
+
+        assert data["debug"].get("pagination_state_read")
+        assert "pagination_state_checksum_mismatch" not in data["debug"]
+        assert _kwic_hits(data) == [(first, 5), (first, 6), (second, 0), (second, 1)]
+        assert list(data["hits_by_corpus"]) == expected_corpora
+        _, *hits = _decode_pagination_state(data["pagination_state"])
+        assert [corpus_hits.partition(":")[0] for corpus_hits in hits] == expected_corpora
+
+    def test_corpus_order_duplicates_removed(self, concordance_testcorpus: Callable[..., dict]) -> None:
+        """Test that duplicate corpora are removed also when the corpora are not sorted."""
+        data = concordance_testcorpus("[]", {"corpora": "testcorpus,TESTCORPUS", "sort_corpora": "false"})
+
+        assert data["corpus_order"] == ["testcorpus"]
+        assert data["total_hits"] == self.corpus_size
+
+    @staticmethod
+    @pytest.mark.usefixtures("corpora")
+    def test_corpus_order_stream(client: TestClient) -> None:
+        """Test that the progress events of a streamed response follow the order of the corpora in the request.
+
+        The first progress event lists the corpora, and each following one reports the corpus whose processing just
+        finished. The per-corpus events follow the order of the corpora only from the serial query loop; here it
+        covers both corpora, as nothing is cached and the 7 hits of the first corpus do not fill the default `limit`
+        of 10.
+        """
+        params = {
+            "corpora": ",".join(_REQUEST_CORPORA),
+            "cqp": "[]",
+            "sort_corpora": "false",
+            "stream": "true",
+            "cache": "false",
+        }
+        response = client.get("/concordance", params=params)
+        assert response.status_code == HTTPStatus.OK, response.text
+        validate_ndjson_contract(response.text, concordance.ConcordanceResponse)
+        events = [json.loads(line) for line in response.text.splitlines() if line.strip()]
+        progress_events = [event for event in events if event["event"] == "progress"]
+
+        assert progress_events[0]["corpora"] == list(_REQUEST_CORPORA)
+        assert [event["corpus"] for event in progress_events[1:]] == list(_REQUEST_CORPORA)
+
+    @staticmethod
+    def test_sort_corpora_invalid(concordance_testcorpus: Callable[..., dict]) -> None:
+        """Test that a non-boolean value of `sort_corpora` is rejected instead of being treated as omitted."""
+        data = concordance_testcorpus("[]", {"sort_corpora": "maybe"}, expected_status_code=422)
+
+        assert data["code"] == "invalid_request"
+        assert data["errors"]
+        assert all(error["loc"][:2] == ["query", "sort_corpora"] for error in data["errors"])
 
 
 class TestConcordanceSample:
