@@ -120,7 +120,7 @@ def _register_stream_event_schemas(schema: dict[str, Any]) -> None:
 _DESCRIPTION = """
 # Korp Backend API
 
-Korp is a corpus search system developed at [Språkbanken Text](https://spraakbanken.gu.se/eng). The Korp backend API
+Korp is a corpus search system developed at [Språkbanken](https://sprakbanken.se/en). The Korp backend API
 lets applications query annotated text corpora, inspect corpus metadata, and calculate corpus statistics. It powers the
 [Korp frontend](https://github.com/spraakbanken/korp-frontend), and can also be used directly by other applications and
 scripts.
@@ -192,8 +192,8 @@ Language Tutorial](http://cwb.sourceforge.net/files/CQP_Tutorial.pdf).
 """
 
 _CONTACT = {
-    "name": "Språkbanken Text",
-    "url": "https://spraakbanken.gu.se/eng",
+    "name": "Språkbanken",
+    "url": "https://sprakbanken.se/en",
     "email": "sb-info@svenska.gu.se",
 }
 

@@ -1,7 +1,7 @@
 # Korp Backend
 
 This is the backend for [Korp](https://spraakbanken.gu.se/korp), a corpus search tool developed by
-[Språkbanken](https://spraakbanken.gu.se) at the University of Gothenburg, Sweden.
+[Språkbanken](https://sprakbanken.se/en) at the University of Gothenburg, Sweden.
 
 The code is distributed under the [MIT license](https://opensource.org/licenses/MIT).
 
@@ -517,7 +517,7 @@ should point to a directory having the following structure:
   annotation presets referred to by the corpus configurations.
 
 For some inspiration, you can look at the [config files](https://github.com/spraakbanken/korp-config) used by the Korp
-instance at Språkbanken Text.
+instance at Språkbanken.
 
 **Note:**  
 Most settings in these files referring to labels or descriptions can optionally be localized using ISO 639-3 language
