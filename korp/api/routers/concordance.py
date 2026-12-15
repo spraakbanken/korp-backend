@@ -56,7 +56,12 @@ previous one. When multiple `cqp` parameters are used with the default `expand_p
 `default_within` or per-corpus `within` values so intermediate results can be expanded to a structural context.
 
 Context is controlled by `default_context`, or per corpus with `context`, `left_context`, and `right_context`.
-`left_context` and `right_context` let you request asymmetric context around the match.
+`left_context` and `right_context` let you request asymmetric context around the match. A context value can combine
+several context parts with `/`, giving the context within all of them: for example, `3 line/1 sentence` gives three
+lines of context, but not beyond the sentence of the match. CQP retrieves the context of the part measured in words,
+such as `10 words`, or of the first part if there is none, and the other parts only trim it. Without a part in words,
+put the smallest part first, as it is the fastest; it must be a structure of the corpus, as otherwise CQP returns 25
+characters of context, as for a single value.
 
 When `free_order=true`, token order in the CQP query does not matter. Each occurrence of a matched query token is
 highlighted separately, and the row's `matches` list contains multiple match objects. Free-order searches require
@@ -148,9 +153,10 @@ LeftContextParam: TypeAlias = Annotated[
     Query(
         description=(
             "Left-side context to show for specific corpora, overriding `default_context` and `context`. "
-            "Each value uses `corpus:context`, for example `suc3:5 words`."
+            "Each value uses `CORPUS:<context>`, where `<context>` is as in `default_context`, for example "
+            "`suc3:5 words` or `romi:2 sentence/1 paragraph`."
         ),
-        examples=[["suc3:5 words", "romi:1 sentence"]],
+        examples=[["suc3:5 words", "romi:1 sentence"], ["romi:2 sentence/1 paragraph"]],
     ),
     BeforeValidator(utils.split_csv),
 ]
@@ -160,9 +166,10 @@ RightContextParam: TypeAlias = Annotated[
     Query(
         description=(
             "Right-side context to show for specific corpora, overriding `default_context` and `context`. "
-            "Each value uses `corpus:context`, for example `suc3:5 words`."
+            "Each value uses `CORPUS:<context>`, where `<context>` is as in `default_context`, for example "
+            "`suc3:5 words` or `romi:2 sentence/1 paragraph`."
         ),
-        examples=[["suc3:5 words", "romi:1 sentence"]],
+        examples=[["suc3:5 words", "romi:1 sentence"], ["romi:2 sentence/1 paragraph"]],
     ),
     BeforeValidator(utils.split_csv),
 ]
@@ -483,6 +490,70 @@ class ConcordanceSampleResponse(schemas.CommonResponse):
     kwic: list[KWICRow] = Field(..., description="Sample KWIC row if a hit is found, otherwise an empty list.")
 
 
+# Context units that CQP interprets as words or characters; other units are structural attributes
+_WORD_UNITS = frozenset({"word", "words"})
+_CHARACTER_UNITS = frozenset({"char", "chars", "character", "characters"})
+
+
+@dataclass(frozen=True)
+class ContextLimit:
+    """A context part of a combined context value, applied to the KWIC rows after CQP.
+
+    `unit` is `"words"` for a word context and otherwise the name of a structural attribute as given, such as `sentence`
+    or `text_section`. A structural limit of `count` keeps the structure containing the match and `count - 1`
+    structures on that side of it. `count` is at least 1.
+    """
+
+    count: int
+    unit: str
+
+
+ContextLimits: TypeAlias = tuple[ContextLimit, ...]
+
+
+def split_context(value: str) -> tuple[str, ContextLimits]:
+    """Split context `value` into the context part for CQP and the limits applied after CQP.
+
+    A combined value has several parts `<count> <unit>` separated by `/`, in any order. Each part limits the context,
+    so the result is the context within all of them. Of the parts with the same unit, only the smallest is kept. CQP
+    gets the part measured in words, such as `10 words`, whose length is known in advance, or the first part if there
+    is none, so the smallest part should then come first. If a part has a count of 0, CQP gets `0 words` and there are
+    no limits. A value with a single part is returned as is, with no limits.
+
+    Args:
+        value: Context value, such as `10 words` or `3 line/1 sentence`.
+
+    Returns:
+        A tuple of the context value for CQP and the other parts as limits.
+
+    Raises:
+        ValueError: If a combined value has a part in characters.
+    """
+    parts = [part.strip() for part in value.split("/")]
+    if len(parts) == 1:
+        return value, ()
+
+    # The smallest limit of each unit, in the order of the first part with the unit
+    limits: dict[str, ContextLimit] = {}
+    for part in parts:
+        count_str, unit = part.split()
+        if unit.lower() in _CHARACTER_UNITS:
+            raise ValueError(f"Character context cannot be combined with other contexts: '{value}'")
+        count = int(count_str)
+        if unit.lower() in _WORD_UNITS:
+            unit = "words"
+        if unit not in limits or count < limits[unit].count:
+            limits[unit] = ContextLimit(count, unit)
+
+    if any(limit.count == 0 for limit in limits.values()):
+        # Only after checking all parts, so that a part in characters is rejected even then. CQP gives no context for
+        # 0 words, but for 0 of a structure, it may give 20 words.
+        return "0 words", ()
+    # The part in words, or else the first part
+    cqp_limit = limits.pop("words") if "words" in limits else limits.pop(next(iter(limits)))
+    return f"{cqp_limit.count} {cqp_limit.unit}", tuple(limits.values())
+
+
 @dataclass
 class ConcordanceParameters:
     """Parameters for concordance routes, parsed and validated."""
@@ -499,10 +570,45 @@ class ConcordanceParameters:
     free_order: bool = False
     within: dict[str, str | None] = dataclasses.field(default_factory=dict)
     default_within: str | None = None
+    # Context values for CQP by corpus: one for both sides, or left and right
     context: defaultdict[str, tuple[str, ...]] = dataclasses.field(default_factory=lambda: defaultdict(tuple))
+    # Limits of combined context values by corpus, for the left and right side
+    context_limits: defaultdict[str, tuple[ContextLimits, ContextLimits]] = dataclasses.field(
+        default_factory=lambda: defaultdict(lambda: ((), ()))
+    )
     default_context: str | None = None
     expand_prequeries: bool = True
     pagination_state: str | None = None
+
+    def context_limit_units(self, corpus: str) -> set[str]:
+        """Return the units of the context limits of `corpus` other than words.
+
+        The units should be structures, but they may also be positional attributes or missing from the corpus:
+        `query_parse_lines` ignores the limits of such units.
+
+        Args:
+            corpus: Name of the corpus being queried.
+
+        Returns:
+            The units of the left and right context limits.
+        """
+        left_limits, right_limits = self.context_limits[corpus]
+        return {limit.unit for limit in (*left_limits, *right_limits) if limit.unit != "words"}
+
+    def shown_attributes(self, corpus: str) -> set[str]:
+        """Return the attributes for CQP to show for `corpus`: the requested ones and the units of its context limits.
+
+        `query_corpus` shows these, so `query_parse_lines` must recognize all of them, as the tags of an unrecognized
+        structural attribute would be left in the words. It takes the positional attributes from this method and the
+        structural attributes of the context limits from `context_limit_units`.
+
+        Args:
+            corpus: Name of the corpus being queried.
+
+        Returns:
+            The names of the positional and structural attributes to show.
+        """
+        return self.attributes | self.context_limit_units(corpus)
 
 
 def _end_from_offset_limit(offset: int, limit: int) -> int:
@@ -531,6 +637,9 @@ def parse_parameters(
     pagination_state: str | None = None,
 ) -> ConcordanceParameters:
     """Parse and validate concordance parameters.
+
+    Each context specification may combine several context parts with `/`: `split_context` splits it into the
+    context for CQP and the context limits applied after CQP.
 
     Args:
         corpora: List of corpora to query.
@@ -575,7 +684,14 @@ def parse_parameters(
         raise APIValidationError(str(exc)) from exc
 
     # Parse context/left_context/right_context/default_context
-    context_dict: defaultdict[str, tuple[str, ...]] = defaultdict(lambda: (default_context or "",))
+    try:
+        default_cqp_context, default_limits = split_context(default_context or "")
+    except ValueError as exc:
+        raise APIValidationError(str(exc)) from exc
+    context_dict: defaultdict[str, tuple[str, ...]] = defaultdict(lambda: (default_cqp_context,))
+    context_limits: defaultdict[str, tuple[ContextLimits, ContextLimits]] = defaultdict(
+        lambda: (default_limits, default_limits)
+    )
     contexts = {}
 
     for context_type, context_pairs in {
@@ -593,12 +709,19 @@ def parse_parameters(
 
     for context_corpus in {c for v in contexts.values() for c in v}:
         if context_corpus in contexts["left_context"] or context_corpus in contexts["right_context"]:
-            context_dict[context_corpus] = (
+            context_values = (
                 contexts["left_context"].get(context_corpus, default_context),
                 contexts["right_context"].get(context_corpus, default_context),
             )
         else:
-            context_dict[context_corpus] = (contexts["context"].get(context_corpus, default_context),)
+            context_values = (contexts["context"].get(context_corpus, default_context),)
+        try:
+            split_values = [split_context(value or "") for value in context_values]
+        except ValueError as exc:
+            raise APIValidationError(str(exc)) from exc
+        context_dict[context_corpus] = tuple(cqp_context for cqp_context, _ in split_values)
+        # The limits for the left and right side, which are the same for a single value
+        context_limits[context_corpus] = (split_values[0][1], split_values[-1][1])
 
     cqp_query = [c.strip().removesuffix(";") for c in cqp_query]
 
@@ -620,6 +743,7 @@ def parse_parameters(
         default_within=default_within,
         default_context=default_context,
         context=context_dict,
+        context_limits=context_limits,
         expand_prequeries=expand_prequeries,
         pagination_state=pagination_state,
     )
@@ -1219,7 +1343,8 @@ def query_corpus(
         CQPError: If the CQP query fails.
     """
     cqp_query = concordance_params.cqp_query
-    attributes = concordance_params.attributes
+    # A new set, as it is edited below for aligned corpora
+    attributes = concordance_params.shown_attributes(corpus)
     within = concordance_params.within[corpus]
     context = concordance_params.context[corpus]
     struct_attributes = concordance_params.struct_attributes
@@ -1273,8 +1398,6 @@ def query_corpus(
 
     # CQP optimization is currently always enabled
     optimize = True
-
-    attributes = attributes.copy()  # To not edit the original
 
     cqpparams = {"within": within, "cut": max_hits_per_corpus}
 
@@ -1517,28 +1640,59 @@ class _TokenParseState:
     struct: str | None = None
     struct_value: list[str] = dataclasses.field(default_factory=list)
     structs: dict = dataclasses.field(default_factory=dict)
+    # The structures of the context limits starting and ending at the current token
+    limit_starts: set[str] = dataclasses.field(default_factory=set)
+    limit_ends: set[str] = dataclasses.field(default_factory=set)
     token_index: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class _LimitBoundaries:
+    """The structures of the context limits starting and ending at a token, by their structural attribute names."""
+
+    starts: frozenset[str] = frozenset()
+    ends: frozenset[str] = frozenset()
+
+
+_NO_LIMIT_BOUNDARIES = _LimitBoundaries()
 
 
 def _parse_tokens(
     words: list[str],
     p_attrs: list[str],
     s_attrs: set[str],
-) -> tuple[list[dict], dict[str, int]]:
+    limit_s_attrs: set[str],
+) -> tuple[list[dict], dict[str, int], list[_LimitBoundaries]]:
     """Parse tokens from concordance line words.
+
+    The boundaries of the structural attributes of the context limits are returned separately under their exact names,
+    because the tokens give the end of an attribute whose name contains an underscore, and the start of one with values,
+    under the part before the underscore: `</line_group>` closes `line`, and `<sentence_id s1>` opens `sentence`.
+
+    A word that cannot be parsed raises `IndexError` or `ValueError`, which `query_parse_lines` catches:
+    - `IndexError` if nothing is left of a word after its structure tags, for example because a structural attribute
+      value contains `>` followed by a space;
+    - `ValueError` if a word has fewer positional attribute values than `p_attrs`, for example because a value contains
+      a space, or if a structural attribute with values whose name contains no underscore, such as `line` in
+      `<line 1>`, is in `s_attrs`.
 
     Args:
         words: List of space-separated words from the concordance line.
         p_attrs: List of positional CWB attributes to extract.
-        s_attrs: Set of structural CWB attributes to recognize.
+        s_attrs: Set of structural CWB attributes to recognize and include in the tokens.
+        limit_s_attrs: Set of structural CWB attributes of the context limits to recognize and return as limit
+            boundaries. They are included in the tokens only if they are also in `s_attrs`.
 
     Returns:
-        A tuple of (tokens list, match dict with 'start' and 'end' keys).
+        A tuple of the tokens, the match with its `start` and `end` (exclusive) token indices if found, and the
+        context limit boundaries at each token.
     """
     nr_splits = len(p_attrs) - 1
+    recognized_s_attrs = s_attrs | limit_s_attrs
     state = _TokenParseState()
     tokens: list[dict] = []
     match: dict[str, int] = {}
+    limit_boundaries: list[_LimitBoundaries] = []
 
     for raw_word in words:
         word = raw_word
@@ -1550,9 +1704,10 @@ def _parse_tokens(
                 continue
 
             struct_v, word = word.split(">", 1)
-            struct_tag, struct_attr = state.struct.split("_", 1)
-            state.structs.setdefault("open", {}).setdefault(struct_tag, {})
-            state.structs["open"][struct_tag][struct_attr] = " ".join([*state.struct_value, struct_v])
+            if state.struct in s_attrs:
+                struct_tag, struct_attr = state.struct.split("_", 1)
+                state.structs.setdefault("open", {}).setdefault(struct_tag, {})
+                state.structs["open"][struct_tag][struct_attr] = " ".join([*state.struct_value, struct_v])
             state.struct = None
             state.struct_value = []
 
@@ -1566,15 +1721,20 @@ def _parse_tokens(
 
         # We read all structural attributes that are opening (from the left)
         while word[0] == "<":
-            if word[1:] in s_attrs:
+            if word[1:] in recognized_s_attrs:
                 # We have found a structural attribute with a value (<s_n 123>).
                 # We continue to the next word to get the value
                 state.struct = word[1:]
+                if state.struct in limit_s_attrs:
+                    state.limit_starts.add(state.struct)
                 break
-            if ">" in word and word[1 : word.find(">")] in s_attrs:
+            if ">" in word and word[1 : word.find(">")] in recognized_s_attrs:
                 # We have found a structural attribute without a value (<s>)
                 struct_name, word = word[1:].split(">", 1)
-                state.structs.setdefault("open", {}).setdefault(struct_name, {})
+                if struct_name in s_attrs:
+                    state.structs.setdefault("open", {}).setdefault(struct_name, {})
+                if struct_name in limit_s_attrs:
+                    state.limit_starts.add(struct_name)
             else:
                 # What we've found is not a structural attribute
                 break
@@ -1587,9 +1747,13 @@ def _parse_tokens(
         # Now we read all s-attrs that are closing (from the right)
         while word[-1] == ">" and "</" in word:
             tempword, closing_struct = word[:-1].rsplit("</", 1)
-            if not tempword or closing_struct not in s_attrs:
+            if not tempword or closing_struct not in recognized_s_attrs:
                 break
             word = tempword
+            if closing_struct in limit_s_attrs:
+                state.limit_ends.add(closing_struct)
+            if closing_struct not in s_attrs:
+                continue
             state.structs.setdefault("close", [])
             closing_tag = closing_struct.split("_")[0]
             if closing_tag not in state.structs["close"]:
@@ -1609,9 +1773,151 @@ def _parse_tokens(
             token["structs"] = state.structs
             state.structs = {}
         tokens.append(token)
+        if state.limit_starts or state.limit_ends:
+            limit_boundaries.append(_LimitBoundaries(frozenset(state.limit_starts), frozenset(state.limit_ends)))
+            state.limit_starts.clear()
+            state.limit_ends.clear()
+        else:
+            limit_boundaries.append(_NO_LIMIT_BOUNDARIES)
         state.token_index += 1
 
-    return tokens, match
+    return tokens, match, limit_boundaries
+
+
+# The context in words on each side of a match outside all structures of a structural context, as in CQP
+_NO_STRUCTURE_CONTEXT = 20
+
+
+def _is_outside_structures(boundaries: list[_LimitBoundaries], position: int, struct: str) -> bool:
+    """Return whether the token at `position` is outside all spans of structure `struct`, as far as the row shows.
+
+    The token is outside if the nearest boundary of `struct` on its left is the end of a span or, if there is none on
+    the left, the nearest one on its right is the start of a span. If the row has no boundary of `struct` on either
+    side, the token is taken to be inside.
+
+    Args:
+        boundaries: The context limit boundaries at each token of the row.
+        position: The index of the token in the row.
+        struct: The structural attribute name of the structure, as in `ContextLimit.unit`.
+
+    Returns:
+        Whether the token is outside all spans of `struct`.
+    """
+    for index in range(position, -1, -1):
+        if index < position and struct in boundaries[index].ends:
+            return True
+        if struct in boundaries[index].starts:
+            return False
+    # The left scan has handled a span starting at position
+    for index in range(position, len(boundaries)):
+        if struct in boundaries[index].starts:
+            return True
+        if struct in boundaries[index].ends:
+            return False
+    return False
+
+
+def _context_limit_start(boundaries: list[_LimitBoundaries], match: dict[str, int], limit: ContextLimit) -> int:
+    """Return the index of the first token within `limit` on the left of `match`.
+
+    If the first token of the match is outside all structures of the limit (see `_is_outside_structures`), the context
+    is `_NO_STRUCTURE_CONTEXT` words, as in CQP. If the row has too few structures of the limit on the left, the result
+    is the start of the row.
+
+    Args:
+        boundaries: The context limit boundaries at each token of the row.
+        match: The match of the row, with `start` and `end` (exclusive) token indices.
+        limit: The limit for the left context.
+
+    Returns:
+        The index of the first token of the trimmed row.
+    """
+    match_start = match["start"]
+    if limit.unit == "words":
+        return max(0, match_start - limit.count)
+    if _is_outside_structures(boundaries, match_start, limit.unit):
+        return max(0, match_start - _NO_STRUCTURE_CONTEXT)
+    # The start of the structure containing the first match token is the first one found
+    found = 0
+    for index in range(match_start, -1, -1):
+        if limit.unit in boundaries[index].starts:
+            found += 1
+            if found == limit.count:
+                return index
+    return 0
+
+
+def _context_limit_end(boundaries: list[_LimitBoundaries], match: dict[str, int], limit: ContextLimit) -> int:
+    """Return the index after the last token within `limit` on the right of `match`.
+
+    If the last token of the match is outside all structures of the limit (see `_is_outside_structures`), the context
+    is `_NO_STRUCTURE_CONTEXT` words, as in CQP. If the row has too few structures of the limit on the right, the
+    result is the end of the row.
+
+    Args:
+        boundaries: The context limit boundaries at each token of the row.
+        match: The match of the row, with `start` and `end` (exclusive) token indices.
+        limit: The limit for the right context.
+
+    Returns:
+        The index after the last token of the trimmed row.
+    """
+    match_end = match["end"]
+    if limit.unit == "words":
+        return min(len(boundaries), match_end + limit.count)
+    if _is_outside_structures(boundaries, match_end - 1, limit.unit):
+        return min(len(boundaries), match_end + _NO_STRUCTURE_CONTEXT)
+    # The end of the structure containing the last match token is the first one found
+    found = 0
+    for index in range(match_end - 1, len(boundaries)):
+        if limit.unit in boundaries[index].ends:
+            found += 1
+            if found == limit.count:
+                return index + 1
+    return len(boundaries)
+
+
+def _apply_context_limits(
+    tokens: list[dict],
+    boundaries: list[_LimitBoundaries],
+    match: dict[str, int],
+    left_limits: ContextLimits,
+    right_limits: ContextLimits,
+) -> tuple[list[dict], dict[str, int]]:
+    """Trim the context of a KWIC row to the context limits.
+
+    The context is trimmed to the tightest of the limits on each side. A structural limit with no boundaries in the
+    row has no effect.
+
+    Args:
+        tokens: The tokens of the row.
+        boundaries: The context limit boundaries at each token of the row, as returned by `_parse_tokens`.
+        match: The match of the row, with `start` and `end` (exclusive) indices in `tokens`.
+        left_limits: The limits for the left context.
+        right_limits: The limits for the right context.
+
+    Returns:
+        A tuple of the trimmed tokens and the match with its indices adjusted to them.
+    """
+    start = max((_context_limit_start(boundaries, match, limit) for limit in left_limits), default=0)
+    end = min((_context_limit_end(boundaries, match, limit) for limit in right_limits), default=len(tokens))
+    return tokens[start:end], {**match, "start": match["start"] - start, "end": match["end"] - start}
+
+
+def _remove_positional_attributes(tokens: list[dict], attributes: set[str]) -> None:
+    """Remove the positional attributes `attributes` from `tokens` in place.
+
+    This removes the values of a positional attribute that CQP shows because a context limit uses it as its unit.
+
+    Args:
+        tokens: The tokens of a row, edited in place.
+        attributes: The names of the positional attributes to remove.
+    """
+    if not attributes:
+        return
+    for token in tokens:
+        for attribute in attributes:
+            token["attributes"].pop(attribute, None)
 
 
 def query_parse_lines(
@@ -1622,6 +1928,9 @@ def query_parse_lines(
     abort_signal: AbortSignal | None = None,
 ) -> list[dict]:
     """Parse concordance lines from CWB.
+
+    Trim the context of each row to the context limits of `corpus`, and leave out the attributes that `query_corpus`
+    shows only for the limits. The rows of an aligned corpus are not trimmed.
 
     Args:
         concordance_params: Parsed concordance parameters.
@@ -1636,14 +1945,28 @@ def query_parse_lines(
     attributes = concordance_params.attributes
     struct_attributes = concordance_params.struct_attributes
     free_order = concordance_params.free_order
-
     base_corpus = corpus.split("|", 1)[0]
-    # Filter the requested attributes to those that are actually available in the (base) corpus.
-    active_p_attrs = attributes.intersection(attrs[base_corpus]["p"])
+
+    # Only limits in words or in structures of the corpus have an effect
+    left_limits, right_limits = (
+        tuple(limit for limit in limits if limit.unit == "words" or limit.unit in attrs[base_corpus]["s"])
+        for limits in concordance_params.context_limits[corpus]
+    )
+
+    # query_corpus also shows the units of the context limits. Their structural attributes are parsed only as limit
+    # boundaries unless requested, and their positional attributes are removed from the tokens unless requested.
+    limit_units = concordance_params.context_limit_units(corpus)
+    shown_attributes = concordance_params.shown_attributes(corpus)
+
+    # Filter the shown positional and the requested structural attributes to those that are actually available in the
+    # (base) corpus.
+    active_p_attrs = shown_attributes.intersection(attrs[base_corpus]["p"])
     active_s_attrs = attributes.intersection(attrs[base_corpus]["s"])
+    hidden_p_attrs = active_p_attrs - attributes
     # For aligned corpora, we can only use the attributes that are present in both corpora.
     p_attrs = {name: [attr for attr in available["p"] if attr in active_p_attrs] for name, available in attrs.items()}
     s_attrs = {name: active_s_attrs.intersection(available["s"]) for name, available in attrs.items()}
+    limit_s_attrs = {name: limit_units.intersection(available["s"]) for name, available in attrs.items()}
     ls_attrs = {attr for attr in attrs[base_corpus]["s"] if attr in struct_attributes}
 
     last_line_span: tuple[int, int] | tuple[()] = ()
@@ -1666,7 +1989,9 @@ def query_parse_lines(
         words = line.split()
         try:
             line_corpus = aligned or base_corpus
-            tokens, match = _parse_tokens(words, p_attrs[line_corpus], s_attrs[line_corpus])
+            tokens, match, limit_boundaries = _parse_tokens(
+                words, p_attrs[line_corpus], s_attrs[line_corpus], limit_s_attrs[line_corpus]
+            )
         except (IndexError, ValueError):
             # Attributes containing ">" or "<" can make some lines unparseable. We skip them
             # until we come up with a better solution.
@@ -1675,15 +2000,21 @@ def query_parse_lines(
         if position is not None:
             match["position"] = position
 
-        # Handle aligned corpus results
+        # Handle aligned corpus results, whose context is not limited
         if aligned:
             if words != ["(no", "alignment", "found)"]:
+                _remove_positional_attributes(tokens, hidden_p_attrs)
                 kwic[-1].setdefault("aligned", {})[aligned] = tokens
             continue
 
         # Skip rows where match start wasn't found (CQP bug with long sentences)
         if "start" not in match:
             continue
+
+        # Trim before the free-order deduplication below, which compares the spans of the trimmed rows
+        if left_limits or right_limits:
+            tokens, match = _apply_context_limits(tokens, limit_boundaries, match, left_limits, right_limits)
+        _remove_positional_attributes(tokens, hidden_p_attrs)
 
         # Build KWIC row
         kwic_row: dict[str, Any] = {

@@ -442,3 +442,182 @@ class TestConcordanceContext:
         row = data["kwic"][0]
         assert _row_words(row) == ["p2s4w1", "p2s4w2", "p2s4w3"]
         assert _row_match(row) == (1, 2)
+
+    @staticmethod
+    @pytest.mark.parametrize(
+        ("cqp", "default_context", "expected_words", "expected_match"),
+        [
+            # Lines cross sentence boundaries
+            ('[word="p1s2w2"]', "1 line/1 sentence", ["p1s2w1", "p1s2w2"], (1, 2)),
+            ('[word="p1s2w2"]', "1 sentence/1 line", ["p1s2w1", "p1s2w2"], (1, 2)),
+            ('[word="p1s2w2"]', "3 line/1 sentence", ["p1s2w1", "p1s2w2", "p1s2w3"], (1, 2)),
+            ('[word="p1s2w2"]', "1 line/2 sentence", ["p1s1w4", "p1s2w1", "p1s2w2"], (2, 3)),
+            # An attribute of a structure limits as the structure
+            ('[word="p1s2w2"]', "3 line/1 sentence_id", ["p1s2w1", "p1s2w2", "p1s2w3"], (1, 2)),
+            # A structure limits a context in words
+            ('[word="p2s4w1"]', "1 paragraph/2 words", ["p2s4w1", "p2s4w2", "p2s4w3"], (0, 1)),
+            # A count of 0 leaves no context
+            ('[word="p1s2w2"]', "0 words/1 sentence", ["p1s2w2"], (0, 1)),
+            ('[word="p1s2w2"]', "1 sentence/0 line", ["p1s2w2"], (0, 1)),
+            # Also in the last sentence, where CQP would give 20 words for `0 sentence`
+            ('[word="p2s5w2"]', "0 sentence/1 paragraph", ["p2s5w2"], (0, 1)),
+            # The match crosses a sentence boundary
+            ('[word="p1s2w3"] [word="p1s3w1"]', "1 sentence/1 line", ["p1s2w3", "p1s3w1", "p1s3w2"], (0, 2)),
+        ],
+    )
+    def test_combined_default_context(
+        concordance_testcorpus7: Callable[..., dict],
+        cqp: str,
+        default_context: str,
+        expected_words: list[str],
+        expected_match: tuple[int, int],
+    ) -> None:
+        """Test combined `default_context` values."""
+        data = concordance_testcorpus7(cqp, {"default_context": default_context})
+        assert len(data["kwic"]) == 1
+        row = data["kwic"][0]
+        assert _row_words(row) == expected_words
+        assert _row_match(row) == expected_match
+        assert all("structs" not in token for token in row["tokens"])
+
+    @staticmethod
+    @pytest.mark.parametrize(
+        "default_context",
+        [
+            "30 words/2 sentence/1 paragraph",
+            "1 paragraph/2 sentence/30 words",
+            "2 sentence / 1 paragraph / 30 words",
+            "2 sentence/1 paragraph",
+        ],
+    )
+    def test_combined_context_order(concordance_testcorpus7: Callable[..., dict], default_context: str) -> None:
+        """Test that combined context parts give two sentences, but not beyond the paragraph, in any order."""
+        data = concordance_testcorpus7('[word="p1s3w2"]', {"default_context": default_context})
+        assert len(data["kwic"]) == 1
+        row = data["kwic"][0]
+        assert _row_words(row) == ["p1s2w1", "p1s2w2", "p1s2w3", "p1s3w1", "p1s3w2", "p1s3w3", "p1s3w4"]
+        assert _row_match(row) == (4, 5)
+        assert all("structs" not in token for token in row["tokens"])
+
+    @staticmethod
+    @pytest.mark.parametrize("default_context", ["1 sentence/1 nosuchstruct", "1 sentence/1 lemma"])
+    def test_combined_context_missing_structure(
+        concordance_testcorpus7: Callable[..., dict], default_context: str
+    ) -> None:
+        """Test that a missing structure or a positional attribute has no effect as a limit and is not shown."""
+        data = concordance_testcorpus7('[word="p1s2w2"]', {"default_context": default_context})
+        row = data["kwic"][0]
+        assert _row_words(row) == ["p1s2w1", "p1s2w2", "p1s2w3"]
+        assert all(token["attributes"] == {} for token in row["tokens"])
+
+    @staticmethod
+    def test_combined_corpus_context(concordance_testcorpus7: Callable[..., dict]) -> None:
+        """Test a combined `context` value for the corpus."""
+        data = concordance_testcorpus7(
+            '[word="p1s2w2"]', {"default_context": "1 paragraph", "context": "testcorpus7:1 line/1 sentence"}
+        )
+        row = data["kwic"][0]
+        assert _row_words(row) == ["p1s2w1", "p1s2w2"]
+        assert _row_match(row) == (1, 2)
+
+    @staticmethod
+    @pytest.mark.parametrize(
+        ("cqp", "params", "expected_words", "expected_match"),
+        [
+            (
+                '[word="p1s3w2"]',
+                {"left_context": "testcorpus7:1 line/1 sentence", "right_context": "testcorpus7:3 words/1 paragraph"},
+                ["p1s3w1", "p1s3w2", "p1s3w3", "p1s3w4"],
+                (1, 2),
+            ),
+            (
+                '[word="p1s2w2"]',
+                {"left_context": "testcorpus7:2 words", "right_context": "testcorpus7:1 line/1 sentence"},
+                ["p1s1w4", "p1s2w1", "p1s2w2"],
+                (2, 3),
+            ),
+            # The right side uses `default_context`
+            (
+                '[word="p1s2w2"]',
+                {"left_context": "testcorpus7:1 sentence/1 line", "default_context": "1 word"},
+                ["p1s2w1", "p1s2w2", "p1s2w3"],
+                (1, 2),
+            ),
+            # The left side uses a combined `default_context`
+            (
+                '[word="p1s2w2"]',
+                {"right_context": "testcorpus7:1 word", "default_context": "1 line/1 sentence"},
+                ["p1s2w1", "p1s2w2", "p1s2w3"],
+                (1, 2),
+            ),
+        ],
+    )
+    def test_combined_asymmetric_context(
+        concordance_testcorpus7: Callable[..., dict],
+        cqp: str,
+        params: dict,
+        expected_words: list[str],
+        expected_match: tuple[int, int],
+    ) -> None:
+        """Test asymmetric `left_context` and `right_context` with combined values."""
+        data = concordance_testcorpus7(cqp, params)
+        row = data["kwic"][0]
+        assert _row_words(row) == expected_words
+        assert _row_match(row) == expected_match
+
+    @staticmethod
+    @pytest.mark.parametrize("attributes", ["sentence", "sentence_id", "sentence,line", "line_n"])
+    def test_combined_context_structure_markers(concordance_testcorpus7: Callable[..., dict], attributes: str) -> None:
+        """Test that only the requested structures of the limits are marked in the tokens.
+
+        The markers are the same as with the corresponding single context value.
+        """
+        combined = concordance_testcorpus7(
+            '[word="p1s2w2"]', {"default_context": "3 line/1 sentence", "attributes": attributes}
+        )
+        single = concordance_testcorpus7('[word="p1s2w2"]', {"default_context": "1 sentence", "attributes": attributes})
+        assert combined["kwic"] == single["kwic"]
+        structs = [token.get("structs", {}) for token in combined["kwic"][0]["tokens"]]
+        # Sentence markers only with sentence attributes requested, line markers only with line attributes
+        has_sentence = "sentence" in attributes
+        assert any("sentence" in struct.get("close", []) for struct in structs) == has_sentence
+        assert any("line" in struct.get("close", []) for struct in structs) == ("line" in attributes)
+
+    @staticmethod
+    def test_combined_context_free_order(concordance_testcorpus7: Callable[..., dict]) -> None:
+        """Test that a free-order search merges the rows that have the same context after limiting it."""
+        params = {"free_order": "true", "default_within": "sentence"}
+        cqp = '[word="p1s2w1"] [word="p1s2w3"]'
+        data = concordance_testcorpus7(cqp, {**params, "default_context": "2 words"})
+        assert [_row_words(row) for row in data["kwic"]] == [
+            ["p1s1w3", "p1s1w4", "p1s2w1", "p1s2w2", "p1s2w3"],
+            ["p1s2w1", "p1s2w2", "p1s2w3", "p1s3w1", "p1s3w2"],
+        ]
+        data = concordance_testcorpus7(cqp, {**params, "default_context": "2 words/1 sentence"})
+        assert len(data["kwic"]) == 1
+        row = data["kwic"][0]
+        assert _row_words(row) == ["p1s2w1", "p1s2w2", "p1s2w3"]
+        assert [(match["start"], match["end"]) for match in row["matches"]] == [(0, 1), (2, 3)]
+
+    @staticmethod
+    @pytest.mark.parametrize(
+        "params",
+        [
+            {"default_context": "10 chars/1 sentence"},
+            {"context": "testcorpus7:1 sentence/10 characters"},
+            {"right_context": "testcorpus7:5 words/10 char"},
+        ],
+    )
+    def test_combined_context_characters(concordance_testcorpus7: Callable[..., dict], params: dict) -> None:
+        """Test that character contexts cannot be combined."""
+        data = concordance_testcorpus7('[word="p1s2w2"]', params, expected_status_code=422)
+        assert data["code"] == "invalid_request"
+        assert "Character context cannot be combined" in data["detail"]
+
+    @staticmethod
+    def test_sample_combined_context(concordance_sample_testcorpus7: Callable[..., dict]) -> None:
+        """Test a combined `default_context` in `/concordance/sample`."""
+        data = concordance_sample_testcorpus7('[word="p1s2w2"]', {"default_context": "1 line/1 sentence"})
+        row = data["kwic"][0]
+        assert _row_words(row) == ["p1s2w1", "p1s2w2"]
+        assert _row_match(row) == (1, 2)
