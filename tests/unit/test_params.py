@@ -158,6 +158,24 @@ def test_corpus_context() -> None:
         adapter.validate_python("_A-1|B.2:10 word")
 
 
+@pytest.mark.parametrize("value", ["10 words/1 sentence", "1 sentence / 2 line", "30 words/2 sentence/1 paragraph"])
+def test_combined_context_valid(value: str) -> None:
+    """Accept context values combining several context parts with slashes."""
+    assert TypeAdapter(params.DefaultContextParam).validate_python(value) == value
+    assert TypeAdapter(params.CorpusContext).validate_python(f"test:{value}") == f"test:{value}"
+
+
+@pytest.mark.parametrize(
+    "value", ["10 words/", "/1 sentence", "10 words//1 sentence", "10 words/sentence", "10 words 1 sentence"]
+)
+def test_combined_context_invalid(value: str) -> None:
+    """Reject malformed combined context values."""
+    with pytest.raises(ValidationError):
+        TypeAdapter(params.DefaultContextParam).validate_python(value)
+    with pytest.raises(ValidationError):
+        TypeAdapter(params.CorpusContext).validate_python(f"test:{value}")
+
+
 @pytest.mark.parametrize(
     ("parameter", "valid", "invalid"),
     [
@@ -170,6 +188,8 @@ def test_corpus_context() -> None:
         (params.SplitParam, ["sense-1"], ["sense.v1"]),
         (params.DefaultContextParam, "1 text_section", "1 text.section"),
         (params.CorpusContext, "test:1 text_section", "test:1 text.section"),
+        (params.DefaultContextParam, "10 words/1 text_section", "10 words/1 text.section"),
+        (params.CorpusContext, "test:10 words/1 text_section", "test:10 words/1 text.section"),
         (params.DefaultWithinParam, "2 text_section", "2 text.section"),
         (params.DefaultWithinParam, "2 `text_section`", "2 `text.section`"),
         (params.WithinParam, ["test:2 text_section", "other:"], ["test:2 text.section"]),
