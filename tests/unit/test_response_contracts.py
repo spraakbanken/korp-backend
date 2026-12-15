@@ -1,6 +1,7 @@
 """Tests linking public routes to their documentation-only response contracts."""
 
 import inspect
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -71,6 +72,25 @@ def _public_routes() -> dict[tuple[str, str], APIRoute]:
     return routes
 
 
+def _create_test_app(monkeypatch: pytest.MonkeyPatch, **overrides: Any) -> FastAPI:
+    """Return an app created with test settings, independent of `.env` and of settings changed by other tests.
+
+    The keyword arguments override the default test settings. Only `korp.app.settings` is replaced, and only for the
+    current test: code in other modules, such as request handlers, imports `settings` from `korp.config` and still
+    sees the global settings.
+    """
+    test_settings = {
+        "TESTING": True,
+        "CQP_EXECUTABLE": "/bin/cqp",
+        "CWB_SCAN_EXECUTABLE": "/bin/cwb-scan-corpus",
+        "CWB_REGISTRY": "/tmp",
+        "PLUGINS": [],
+        **overrides,
+    }
+    monkeypatch.setattr(app_module, "settings", get_test_settings(**test_settings))
+    return app_module.create_app()
+
+
 @pytest.mark.parametrize(("path", "success_model"), EXPECTED_SUCCESS_MODELS.items())
 def test_public_routes_use_expected_documentation_model(path: str, success_model: type[schemas.ResponseModel]) -> None:
     """Ensure that each public method has the expected documented success and error responses."""
@@ -129,9 +149,9 @@ def test_paired_get_routes_use_one_derived_query_model() -> None:
         assert issubclass(query_model, QueryRequestModel)
 
 
-def test_paired_get_and_post_fields_have_matching_requirements_and_defaults() -> None:
+def test_paired_get_and_post_fields_have_matching_requirements_and_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     """Ensure that derived GET schemas retain the semantic POST model's required fields and defaults."""
-    openapi = app_module.create_app({"TESTING": True}).openapi()
+    openapi = _create_test_app(monkeypatch).openapi()
     controls = {"cache", "debug", "indent", "stream"}
 
     for path in DUAL_METHOD_PATHS:
@@ -152,9 +172,9 @@ def test_paired_get_and_post_fields_have_matching_requirements_and_defaults() ->
             assert parameter["schema"].get("default") == body_schema["properties"][name].get("default")
 
 
-def test_representative_request_schema_fields() -> None:
+def test_representative_request_schema_fields(monkeypatch: pytest.MonkeyPatch) -> None:
     """Ensure that a representative set of request schemas behave as expected in the generated OpenAPI document."""
-    openapi = app_module.create_app({"TESTING": True}).openapi()
+    openapi = _create_test_app(monkeypatch).openapi()
     schemas = openapi["components"]["schemas"]
     concordance_request = schemas["ConcordanceRequest"]
     relation_request = schemas["DependencyRelationsRequest"]
@@ -222,20 +242,7 @@ def test_openapi_rate_limits_follow_configuration(
     monkeypatch: pytest.MonkeyPatch, enabled: bool, default: str, overrides: dict[str, str], expected: bool
 ) -> None:
     """Ensure that the OpenAPI document reflects the configured rate limits and exemptions."""
-    monkeypatch.setattr(
-        app_module,
-        "settings",
-        get_test_settings(
-            CQP_EXECUTABLE="/bin/cqp",
-            CWB_SCAN_EXECUTABLE="/bin/cwb-scan-corpus",
-            CWB_REGISTRY="/tmp",
-            PLUGINS=[],
-            RATE_LIMIT_ENABLED=enabled,
-            RATE_LIMIT_DEFAULT=default,
-            RATE_LIMITS=overrides,
-        ),
-    )
-    app = app_module.create_app()
+    app = _create_test_app(monkeypatch, RATE_LIMIT_ENABLED=enabled, RATE_LIMIT_DEFAULT=default, RATE_LIMITS=overrides)
 
     @app.get("/exempt")
     @api_handler(rate_limit=False)
@@ -258,17 +265,7 @@ def test_openapi_rate_limits_follow_configuration(
 
 def test_authorizer_contributes_openapi_security(monkeypatch: pytest.MonkeyPatch) -> None:
     """Configured auth plugins should document credentials and operation requirements."""
-    monkeypatch.setattr(
-        app_module,
-        "settings",
-        get_test_settings(
-            CQP_EXECUTABLE="/bin/cqp",
-            CWB_SCAN_EXECUTABLE="/bin/cwb-scan-corpus",
-            CWB_REGISTRY="/tmp",
-            PLUGINS=["plugins.auth"],
-        ),
-    )
-    schema = app_module.create_app().openapi()
+    schema = _create_test_app(monkeypatch, PLUGINS=["plugins.auth"]).openapi()
 
     assert schema["components"]["securitySchemes"]["basicAuth"] == {"type": "http", "scheme": "basic"}
     assert schema["paths"]["/concordance"]["get"]["security"] == [{}, {"basicAuth": []}]
