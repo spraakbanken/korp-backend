@@ -11,6 +11,7 @@ from fastapi import HTTPException
 
 from korp import caching, utils
 from korp.dependencies import AuthContext, Ctx
+from korp.plugin import EMPTY_CONFIG, PluginConfig
 
 if TYPE_CHECKING:
     from korp.cwb import CWB
@@ -147,8 +148,8 @@ class Authorizer(ABC):
     - `get_user_corpora(auth_ctx)`: Enumerate explicit corpus grants for the current user. Currently only used by the
       `/corpora/config` route, for modes with `protected_corpora: true`. The default returns `None` to indicate that
       enumeration is unsupported.
-    - `openapi_security()`: Describe the plugin's OpenAPI security schemes and requirements. These requirements are
-      optional on corpus-authorized operations and mandatory on administrative operations.
+    - `openapi_security(config)`: Describe the plugin's OpenAPI security schemes and requirements. These requirements
+      are optional on corpus-authorized operations and mandatory on administrative operations.
     - `cache_vary_headers()`: Name the request headers that can change an authorized response. Declaring these headers
       allows ordinary responses to use private browser caching; the safe default is no HTTP caching.
 
@@ -177,14 +178,21 @@ class Authorizer(ABC):
         super().__init_subclass__(**kwargs)
         cls._protection_cache_key_suffix = f"auth_protection:{cls.__module__}.{cls.__name__}"
 
-    def __init__(self, cwb: CWB, cache: Memcached) -> None:
-        """Initialize authorizer with app-scoped dependencies."""
+    def __init__(self, cwb: CWB, cache: Memcached, config: PluginConfig = EMPTY_CONFIG) -> None:
+        """Initialize authorizer with app-scoped dependencies and settings."""
         self.cwb: CWB = cwb
         self.cache: Memcached = cache
+        self.config = config
 
     @classmethod
-    def openapi_security(cls) -> tuple[dict[str, dict[str, Any]], list[dict[str, list[str]]]] | None:
+    def openapi_security(
+        cls,
+        config: PluginConfig,  # ruff: ignore[unused-class-method-argument]
+    ) -> tuple[dict[str, dict[str, Any]], list[dict[str, list[str]]]] | None:
         """Return OpenAPI security schemes and requirements supplied by this plugin.
+
+        Args:
+            config: The app's plugin configuration, available before lifespan startup.
 
         Returns:
             A pair containing `components.securitySchemes` entries and operation-level security requirements, or
@@ -192,8 +200,7 @@ class Authorizer(ABC):
         """
         return None
 
-    @classmethod
-    def cache_vary_headers(cls) -> tuple[str, ...] | None:
+    def cache_vary_headers(self) -> tuple[str, ...] | None:  # ruff: ignore[no-self-use]
         """Return credential headers that must participate in the private cache key.
 
         Returns:

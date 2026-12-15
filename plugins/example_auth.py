@@ -21,11 +21,21 @@ demo purposes only).
 
 from __future__ import annotations
 
-from korp import auth, plugin, utils
+import hashlib
+import json
+from collections.abc import Mapping
+from typing import TYPE_CHECKING
+
+from korp import auth, utils
 from korp.dependencies import AuthContext
+from korp.plugin import EMPTY_CONFIG, PluginConfig, copy_config
 from plugins import protection_cwb
 
-router = plugin.Plugin("example_auth", __name__)
+if TYPE_CHECKING:
+    from korp.cwb import CWB
+    from korp.memcached import Memcached
+
+_DEFAULT_REQUIRED_HEADER = "X-Authorized-Corpora"
 
 
 class ExampleAuth(auth.Authorizer):
@@ -35,8 +45,25 @@ class ExampleAuth(auth.Authorizer):
     on a request header containing allowed corpora.
     """
 
+    def __init__(self, cwb: CWB, cache: Memcached, config: PluginConfig = EMPTY_CONFIG) -> None:
+        """Resolve this app's protection metadata and credential header."""
+        super().__init__(cwb, cache, config)
+        self.required_header: str = config.get("required_header", _DEFAULT_REQUIRED_HEADER)
+        self.protected_corpora = {utils.normalize_corpus_id(corpus) for corpus in config.get("protected_corpora", ())}
+        raw_details = config.get("protection_details", {}) or {}
+        self.details_by_corpus = {
+            utils.normalize_corpus_id(corpus): details
+            for corpus, details in raw_details.items()
+            if isinstance(corpus, str) and isinstance(details, Mapping)
+        }
+
+        # This plugin derives protection metadata from config, so apps with different settings need distinct cache keys.
+        protection = copy_config({"protected": sorted(self.protected_corpora), "details": self.details_by_corpus})
+        config_digest = hashlib.sha256(json.dumps(protection, sort_keys=True).encode()).hexdigest()
+        self._protection_cache_key_suffix += f":{config_digest}"
+
     @classmethod
-    def openapi_security(cls) -> tuple[dict[str, dict[str, str]], list[dict[str, list[str]]]]:
+    def openapi_security(cls, config: PluginConfig) -> tuple[dict[str, dict[str, str]], list[dict[str, list[str]]]]:
         """Document the configured corpus-access header consumed by this plugin.
 
         Returns:
@@ -47,20 +74,19 @@ class ExampleAuth(auth.Authorizer):
             scheme_name: {
                 "type": "apiKey",
                 "in": "header",
-                "name": router.config("required_header", "X-Authorized-Corpora"),
+                "name": config.get("required_header", _DEFAULT_REQUIRED_HEADER),
             }
         }, [{scheme_name: []}]
 
-    @classmethod
-    def cache_vary_headers(cls) -> tuple[str, ...]:
+    def cache_vary_headers(self) -> tuple[str, ...]:
         """Vary private cached responses by the configured access header.
 
         Returns:
             The credential header used by this plugin.
         """
-        return (router.config("required_header", "X-Authorized-Corpora"),)
+        return (self.required_header,)
 
-    async def _fetch_protection_info(  # ruff: ignore[no-self-use]
+    async def _fetch_protection_info(
         self,
         corpora: list[str],
         auth_ctx: AuthContext,  # ruff: ignore[unused-method-argument]
@@ -70,20 +96,12 @@ class ExampleAuth(auth.Authorizer):
         Returns:
             Protection metadata keyed by corpus.
         """
-        configured_protected = {utils.normalize_corpus_id(corpus) for corpus in router.config("protected_corpora", [])}
-        raw_details = router.config("protection_details", {}) or {}
-        details_by_corpus = {
-            utils.normalize_corpus_id(corpus): details
-            for corpus, details in raw_details.items()
-            if isinstance(corpus, str) and isinstance(details, dict)
-        }
-
         result: dict[str, auth.ProtectionInfo] = {}
         for corpus in corpora:
             normalized_corpus = utils.normalize_corpus_id(corpus)
             result[corpus] = auth.ProtectionInfo(
-                protected=normalized_corpus in configured_protected,
-                details=details_by_corpus.get(normalized_corpus, {}),
+                protected=normalized_corpus in self.protected_corpora,
+                details=copy_config(self.details_by_corpus.get(normalized_corpus, {})),
             )
         return result
 
@@ -110,16 +128,15 @@ class ExampleAuth(auth.Authorizer):
         if not protected_requested:
             return True, [], None
 
-        required_header = router.config("required_header", "X-Authorized-Corpora")
         allowed = {
             utils.normalize_corpus_id(corpus)
-            for corpus in auth_ctx.request.headers.get(required_header, "").split(",")
+            for corpus in auth_ctx.request.headers.get(self.required_header, "").split(",")
             if corpus.strip()
         }
 
         unauthorized = [corpus for corpus in protected_requested if corpus not in allowed]
         if unauthorized:
-            return False, unauthorized, f"Missing access in {required_header} for: {', '.join(unauthorized)}"
+            return False, unauthorized, f"Missing access in {self.required_header} for: {', '.join(unauthorized)}"
         return True, [], None
 
 

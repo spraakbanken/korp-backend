@@ -56,8 +56,8 @@ PLUGINS = ["plugins.my_translation"]
 ```
 
 Your module must export a synchronous callable named `QUERY_TRANSLATOR_FACTORY`. When the application starts, Korp calls
-this factory once, passing it a deep copy of the module's `PLUGINS_CONFIG` settings (or an empty mapping if none are
-provided).
+this factory once with a read-only snapshot of the module's `PLUGINS_CONFIG` settings (or an empty mapping if none are
+provided). Nested objects are read-only mappings and arrays become tuples.
 
 Use the factory to check configuration, initialize any translation libraries, and set up annotation mappings. It should
 return an instance of your translator. Invalid providers or duplicate language names prevent Korp from starting.

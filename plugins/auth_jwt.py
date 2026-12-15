@@ -27,34 +27,37 @@ from typing import TYPE_CHECKING
 
 import jwt  # type: ignore
 
-from korp import auth, plugin, utils
+from korp import auth, utils
 from korp.dependencies import AuthContext
+from korp.plugin import EMPTY_CONFIG, PluginConfig
 from plugins import protection_cwb
 
 if TYPE_CHECKING:
     from korp.cwb import CWB
     from korp.memcached import Memcached
 
-bp = plugin.Plugin("auth_jwt", __name__)
-
 
 class AuthJWT(auth.Authorizer):
     """Authorizer plugin using JWT token scopes."""
 
-    def __init__(self, cwb: CWB, cache: Memcached) -> None:
+    def __init__(self, cwb: CWB, cache: Memcached, config: PluginConfig = EMPTY_CONFIG) -> None:
         """Initialize JWT settings.
 
         Raises:
             ValueError: If license_claim is not a non-empty string or None.
         """
-        super().__init__(cwb, cache)
-        license_claim = bp.config("license_claim")
+        super().__init__(cwb, cache, config)
+        license_claim = config.get("license_claim")
         if license_claim is not None and (not isinstance(license_claim, str) or not license_claim.strip()):
             raise ValueError("license_claim must be a non-empty top-level JWT claim name or None.")
         self.license_claim: str | None = license_claim
+        self.pubkey_file = config.get("pubkey_file")
 
     @classmethod
-    def openapi_security(cls) -> tuple[dict[str, dict[str, str]], list[dict[str, list[str]]]]:
+    def openapi_security(
+        cls,
+        config: PluginConfig,  # ruff: ignore[unused-class-method-argument]
+    ) -> tuple[dict[str, dict[str, str]], list[dict[str, list[str]]]]:
         """Document the bearer JWT consumed by this plugin.
 
         Returns:
@@ -62,8 +65,7 @@ class AuthJWT(auth.Authorizer):
         """
         return {"bearerAuth": {"type": "http", "scheme": "bearer", "bearerFormat": "JWT"}}, [{"bearerAuth": []}]
 
-    @classmethod
-    def cache_vary_headers(cls) -> tuple[str, ...]:
+    def cache_vary_headers(self) -> tuple[str, ...]:  # ruff: ignore[no-self-use]
         """Vary private cached responses by bearer credentials.
 
         Returns:
@@ -179,10 +181,9 @@ class AuthJWT(auth.Authorizer):
     @cached_property
     def jwt_key(self) -> str | None:
         """Public key for validating JWTs."""
-        pubkey_file = bp.config("pubkey_file")
-        if not pubkey_file:
+        if not self.pubkey_file:
             return None
-        return Path(pubkey_file).read_text(encoding="utf-8")
+        return Path(self.pubkey_file).read_text(encoding="utf-8")
 
 
 AUTHORIZER_CLASS = AuthJWT

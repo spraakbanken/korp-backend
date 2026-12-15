@@ -9,6 +9,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from logging import getLogger
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from fastapi import APIRouter, FastAPI
@@ -22,6 +23,7 @@ from korp.config import Settings, settings
 from korp.cwb import CWB
 from korp.db import MySQL
 from korp.memcached import Memcached
+from korp.plugin import EMPTY_CONFIG, PluginConfig, freeze_config
 from korp.rate_limit import RequestRateLimiter, resolve_rate_limit, resolve_rate_limit_storage_uri
 
 logger = getLogger(__name__)
@@ -283,6 +285,11 @@ def create_app(config_override: dict[str, Any] | None = None) -> FastAPI:
     """
     testing = _apply_settings_override(config_override)
     cqp_executable, cwb_scan_executable, cwb_registry = _get_required_cwb_settings()
+    plugin_names = tuple(settings.PLUGINS)
+    plugin_configs = MappingProxyType(
+        {name: freeze_config(settings.PLUGINS_CONFIG[name]) for name in plugin_names if name in settings.PLUGINS_CONFIG}
+    )
+    authorizer_config: PluginConfig = EMPTY_CONFIG
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
@@ -340,7 +347,7 @@ def create_app(config_override: dict[str, Any] | None = None) -> FastAPI:
 
             authorizer_class = getattr(app.state, "authorizer_class", None)
             if authorizer_class:
-                app.state.authorizer = authorizer_class(app.state.cwb, app.state.memcached)
+                app.state.authorizer = authorizer_class(app.state.cwb, app.state.memcached, authorizer_config)
             else:
                 app.state.authorizer = None
             yield
@@ -437,7 +444,7 @@ def create_app(config_override: dict[str, Any] | None = None) -> FastAPI:
 
         # Let the configured authorization plugin describe how API clients supply credentials.
         authorizer_class = getattr(app.state, "authorizer_class", None)
-        security = authorizer_class.openapi_security() if authorizer_class is not None else None
+        security = authorizer_class.openapi_security(authorizer_config) if authorizer_class is not None else None
         if security is not None:
             security_schemes, security_requirements = security
             schema.setdefault("components", {}).setdefault("securitySchemes", {}).update(security_schemes)
@@ -499,10 +506,11 @@ def create_app(config_override: dict[str, Any] | None = None) -> FastAPI:
         app.include_router(router)
 
     # Load plugins
+    app.state.plugin_configs = plugin_configs
     app.state.query_translators = {}
     authorizer_class: type[auth.Authorizer] | None = None
     authorizer_plugin: str | None = None
-    for plugin in settings.PLUGINS:
+    for plugin in plugin_names:
         try:
             module = importlib.import_module(plugin)
         except ImportError:
@@ -514,16 +522,17 @@ def create_app(config_override: dict[str, Any] | None = None) -> FastAPI:
             if isinstance(value, APIRouter):
                 app.include_router(value)
 
+        config = plugin_configs.get(plugin, EMPTY_CONFIG)
         if hasattr(module, "QUERY_TRANSLATOR_FACTORY"):
             query_translation.register_provider(
                 app.state.query_translators,
                 module.QUERY_TRANSLATOR_FACTORY,
-                settings.PLUGINS_CONFIG.get(plugin, {}),
+                config,
             )
 
-        # If the plugin has a setup() function, call it with the app instance
+        # If the plugin has a setup() function, call it with the app instance and the plugin's config.
         if (setup := getattr(module, "setup", None)) is not None:
-            setup(app)
+            setup(app, config)
 
         if (plugin_authorizer := getattr(module, "AUTHORIZER_CLASS", None)) is None:
             continue
@@ -539,11 +548,15 @@ def create_app(config_override: dict[str, Any] | None = None) -> FastAPI:
             )
         authorizer_class = plugin_authorizer
         authorizer_plugin = plugin
+        authorizer_config = config
 
     if app.state.query_translators:
         app.include_router(query_routes.translation_router)
 
     app.state.authorizer_class = authorizer_class
     app.state.authorizer = None
+    # Setup hooks can inspect OpenAPI before all plugin routes and auth metadata are registered, so we need to reset the
+    # OpenAPI schema cache to ensure it is regenerated with all plugin routes and auth metadata.
+    app.openapi_schema = None
 
     return app

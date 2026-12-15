@@ -8,7 +8,7 @@ from typing import Any
 
 import anyio
 
-from korp.config import settings
+from korp.plugin import freeze_config
 from plugins.example_auth import ExampleAuth
 
 
@@ -23,21 +23,17 @@ class FakeCWB:
         return iter(["3.5.0", "A", "B"])
 
 
-def test_example_auth_get_protected_corpora_uses_plugin_config(monkeypatch: Any) -> None:
+def test_example_auth_get_protected_corpora_uses_plugin_config() -> None:
     """Resolve protected corpora from plugin config metadata."""
-    monkeypatch.setattr(
-        settings,
-        "PLUGINS_CONFIG",
+    config = freeze_config(
         {
-            "plugins.example_auth": {
-                "protected_corpora": [" A "],
-                "protection_details": {" A ": {"license": "restricted"}},
-            }
-        },
+            "protected_corpora": [" A "],
+            "protection_details": {" A ": {"license": "restricted"}},
+        }
     )
 
     async def _run() -> None:
-        authorizer = ExampleAuth(cwb=FakeCWB(), cache=object())  # type: ignore
+        authorizer = ExampleAuth(cwb=FakeCWB(), cache=object(), config=config)  # type: ignore
         auth_ctx = SimpleNamespace(cache_enabled=False, request=SimpleNamespace(headers={}))
 
         protected = await authorizer.get_protected_corpora(auth_ctx)  # type: ignore
@@ -47,21 +43,12 @@ def test_example_auth_get_protected_corpora_uses_plugin_config(monkeypatch: Any)
     anyio.run(_run)
 
 
-def test_example_auth_check_authorization_denies_missing_header_access(monkeypatch: Any) -> None:
+def test_example_auth_check_authorization_denies_missing_header_access() -> None:
     """Deny access for protected corpora not listed in required header."""
-    monkeypatch.setattr(
-        settings,
-        "PLUGINS_CONFIG",
-        {
-            "plugins.example_auth": {
-                "protected_corpora": ["A"],
-                "required_header": "X-Authorized-Corpora",
-            }
-        },
-    )
+    config = freeze_config({"protected_corpora": ["A"], "required_header": "X-Authorized-Corpora"})
 
     async def _run() -> None:
-        authorizer = ExampleAuth(cwb=FakeCWB(), cache=object())  # type: ignore
+        authorizer = ExampleAuth(cwb=FakeCWB(), cache=object(), config=config)  # type: ignore
         auth_ctx = SimpleNamespace(cache_enabled=False, request=SimpleNamespace(headers={}))
 
         ok, unauthorized, message = await authorizer.check_authorization(["a", "b"], auth_ctx)  # type: ignore
@@ -74,21 +61,12 @@ def test_example_auth_check_authorization_denies_missing_header_access(monkeypat
     anyio.run(_run)
 
 
-def test_example_auth_check_authorization_allows_header_access(monkeypatch: Any) -> None:
+def test_example_auth_check_authorization_allows_header_access() -> None:
     """Allow access when protected corpora are listed in the required header."""
-    monkeypatch.setattr(
-        settings,
-        "PLUGINS_CONFIG",
-        {
-            "plugins.example_auth": {
-                "protected_corpora": ["A"],
-                "required_header": "X-Authorized-Corpora",
-            }
-        },
-    )
+    config = freeze_config({"protected_corpora": ["A"], "required_header": "X-Authorized-Corpora"})
 
     async def _run() -> None:
-        authorizer = ExampleAuth(cwb=FakeCWB(), cache=object())  # type: ignore
+        authorizer = ExampleAuth(cwb=FakeCWB(), cache=object(), config=config)  # type: ignore
         auth_ctx = SimpleNamespace(
             cache_enabled=False,
             request=SimpleNamespace(headers={"X-Authorized-Corpora": " A "}),
@@ -103,12 +81,8 @@ def test_example_auth_check_authorization_allows_header_access(monkeypatch: Any)
     anyio.run(_run)
 
 
-def test_example_auth_varies_private_cache_by_configured_header(monkeypatch: Any) -> None:
+def test_example_auth_varies_private_cache_by_configured_header() -> None:
     """Ensure the same configured credential header is used for authorization and private cache varying."""
-    monkeypatch.setattr(
-        settings,
-        "PLUGINS_CONFIG",
-        {"plugins.example_auth": {"required_header": "X-Custom-Corpus-Access"}},
-    )
-
-    assert ExampleAuth.cache_vary_headers() == ("X-Custom-Corpus-Access",)
+    config = freeze_config({"required_header": "X-Custom-Corpus-Access"})
+    authorizer = ExampleAuth(cwb=FakeCWB(), cache=object(), config=config)  # type: ignore
+    assert authorizer.cache_vary_headers() == ("X-Custom-Corpus-Access",)

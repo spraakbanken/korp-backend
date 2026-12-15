@@ -20,6 +20,7 @@ router = plugin.Plugin("example", __name__)
 
 @router.get("/hello", operation_id="get_hello")
 @api_handler
-def hello(_ctx: CtxDep) -> dict:
+def hello(ctx: CtxDep) -> dict[str, str]:
     """Return a greeting message from the plugin configuration."""
-    return {"message": router.config("greeting", "Greeting not set")}
+    config = router.config(ctx)
+    return {"message": config.get("greeting", "Greeting not set")}

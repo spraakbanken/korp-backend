@@ -17,6 +17,7 @@ import urllib.request
 from korp import auth, plugin, utils
 from korp.dependencies import AuthContext, CtxDep
 from korp.handler import api_handler
+from korp.plugin import PluginConfig
 from plugins import protection_cwb
 
 router = plugin.Plugin("authenticate", __name__)
@@ -35,14 +36,15 @@ def authenticate(ctx: CtxDep) -> dict:
             fails.
     """
     auth_header = ctx.request.headers.get("Authorization")
-    return _authenticate_from_auth_header(auth_header)
+    return _authenticate_from_auth_header(auth_header, router.config(ctx))
 
 
-def _authenticate_from_auth_header(auth_header: str | None) -> dict:
+def _authenticate_from_auth_header(auth_header: str | None, config: PluginConfig) -> dict:
     """Authenticate from an Authorization header value.
 
     Args:
         auth_header: The value of the Authorization header.
+        config: The settings for the SB-auth plugin.
 
     Returns:
         A dictionary containing the list of corpora the user has access to, or an empty dictionary if authentication
@@ -66,13 +68,13 @@ def _authenticate_from_auth_header(auth_header: str | None) -> dict:
             "username": auth_data["username"],
             "password": auth_data["password"],
             "checksum": hashlib.md5(
-                bytes(auth_data["username"] + auth_data["password"] + router.config("AUTH_SECRET"), "utf-8")
+                bytes(auth_data["username"] + auth_data["password"] + config["AUTH_SECRET"], "utf-8")
             ).hexdigest(),
         }
 
         try:
             contents = (
-                urllib.request.urlopen(router.config("AUTH_SERVER"), urllib.parse.urlencode(postdata).encode("utf-8"))
+                urllib.request.urlopen(config["AUTH_SERVER"], urllib.parse.urlencode(postdata).encode("utf-8"))
                 .read()
                 .decode("utf-8")
             )
@@ -100,7 +102,10 @@ class Auth(auth.Authorizer):
     """Authorizer class that checks if the user has access to protected corpora based on the authentication response."""
 
     @classmethod
-    def openapi_security(cls) -> tuple[dict[str, dict[str, str]], list[dict[str, list[str]]]]:
+    def openapi_security(
+        cls,
+        config: PluginConfig,  # ruff: ignore[unused-class-method-argument]
+    ) -> tuple[dict[str, dict[str, str]], list[dict[str, list[str]]]]:
         """Document the HTTP Basic credentials consumed by this plugin.
 
         Returns:
@@ -108,8 +113,7 @@ class Auth(auth.Authorizer):
         """
         return {"basicAuth": {"type": "http", "scheme": "basic"}}, [{"basicAuth": []}]
 
-    @classmethod
-    def cache_vary_headers(cls) -> tuple[str, ...]:
+    def cache_vary_headers(self) -> tuple[str, ...]:  # ruff: ignore[no-self-use]
         """Vary private cached responses by HTTP Basic credentials.
 
         Returns:
@@ -153,7 +157,7 @@ class Auth(auth.Authorizer):
         protection_info = await self._get_protection_info(corpora, auth_ctx)
         protected_requested = [corpus for corpus in corpora if protection_info[corpus].protected]
         if protected_requested:
-            auth = _authenticate_from_auth_header(auth_ctx.request.headers.get("Authorization"))
+            auth = _authenticate_from_auth_header(auth_ctx.request.headers.get("Authorization"), self.config)
             unauthorized = [corpus for corpus in protected_requested if corpus not in auth.get("corpora", [])]
             if not auth or unauthorized:
                 return False, unauthorized, None

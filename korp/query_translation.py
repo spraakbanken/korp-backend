@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import Callable, Mapping
-from copy import deepcopy
-from typing import Any, Protocol, Self, TypeVar
+from collections.abc import Callable
+from typing import Protocol, Self, TypeVar
 
 from pydantic import model_validator
 
@@ -13,6 +12,7 @@ from korp.api import params
 from korp.api.requests import RequestModel
 from korp.dependencies import Ctx
 from korp.handler import APIValidationError
+from korp.plugin import PluginConfig
 
 
 class QueryTranslator(Protocol):
@@ -28,8 +28,8 @@ class QueryTranslator(Protocol):
 
 def register_provider(
     registry: dict[str, QueryTranslator],
-    factory: Callable[[Mapping[str, Any]], QueryTranslator],
-    config: Mapping[str, Any],
+    factory: Callable[[PluginConfig], QueryTranslator],
+    config: PluginConfig,
 ) -> None:
     """Instantiate and register a provider, rejecting invalid or duplicate exports.
 
@@ -39,7 +39,7 @@ def register_provider(
     """
     if not callable(factory):
         raise TypeError("QUERY_TRANSLATOR_FACTORY must be callable")
-    provider = factory(deepcopy(dict(config)))
+    provider = factory(config)
     languages = getattr(provider, "languages", None)
     if not isinstance(languages, frozenset) or not languages or not callable(getattr(provider, "translate", None)):
         raise TypeError(

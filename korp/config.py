@@ -7,7 +7,7 @@ the server.
 import re
 from pathlib import Path
 from types import UnionType
-from typing import Literal, get_args, get_origin
+from typing import Any, Literal, get_args, get_origin
 
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -189,7 +189,7 @@ class Settings(BaseSettings):
     PLUGINS: list = []
 
     # Plugin configuration keyed by module name
-    PLUGINS_CONFIG: dict = {}
+    PLUGINS_CONFIG: dict[str, dict[str, Any]] = {}
 
     # This is set to True automatically when the app is run in test mode, and can be used by plugins and other code to
     # conditionally enable test-specific behavior. It is not intended to be set manually.
@@ -219,7 +219,7 @@ class Settings(BaseSettings):
 
     @field_validator("PLUGINS_CONFIG")
     @classmethod
-    def _validate_plugins_config(cls, config: dict) -> dict:
+    def _validate_plugins_config(cls, config: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
         """Reject unsupported corpus protection configuration.
 
         Returns:
@@ -229,7 +229,7 @@ class Settings(BaseSettings):
             ValueError: If the old protected-corpus file is configured.
         """
         auth_config = config.get("plugins.auth", {})
-        if isinstance(auth_config, dict) and auth_config.get("PROTECTED_FILE"):
+        if auth_config.get("PROTECTED_FILE"):
             msg = (
                 "PROTECTED_FILE is no longer supported. Add 'Protected: true' to the CWB .info file of every "
                 "corpus listed in the old protected file, invalidate cached corpus metadata, and then remove "

@@ -53,7 +53,7 @@ class ExampleQueryTranslator:
 def create_translator(config: Mapping[str, Any]) -> ExampleQueryTranslator:  # ruff: ignore[unused-function-argument]
     """Create a query translator provider for this plugin.
 
-    Korp calls this factory at app creation with this plugin's `PLUGINS_CONFIG` entry (or an empty mapping).
+    Korp calls this factory at app creation with a read-only snapshot of this plugin's settings.
     Validate settings and initialize reusable library configuration here.
 
     Returns:
