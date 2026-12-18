@@ -585,8 +585,8 @@ class ConcordanceParameters:
     def context_limit_units(self, corpus: str) -> set[str]:
         """Return the units of the context limits of `corpus` other than words.
 
-        The units should be structures, but they may also be positional attributes or missing from the corpus:
-        `query_parse_lines` ignores the limits of such units.
+        The units should be structures, but they may also be positional attributes, alignment attributes or missing from
+        the corpus: `query_parse_lines` ignores the limits of such units.
 
         Args:
             corpus: Name of the corpus being queried.
@@ -602,13 +602,15 @@ class ConcordanceParameters:
 
         `query_corpus` shows these, so `query_parse_lines` must recognize all of them, as the tags of an unrecognized
         structural attribute would be left in the words. It takes the positional attributes from this method and the
-        structural attributes of the context limits from `context_limit_units`.
+        structural attributes of the context limits from `context_limit_units`. An alignment attribute among the shown
+        attributes makes CQP print the aligned rows of its corpus, which `query_parse_lines` leaves out unless `corpus`
+        pairs it with the base corpus.
 
         Args:
             corpus: Name of the corpus being queried.
 
         Returns:
-            The names of the positional and structural attributes to show.
+            The names of the positional, structural and alignment attributes to show.
         """
         return self.attributes | self.context_limit_units(corpus)
 
@@ -1932,13 +1934,14 @@ def query_parse_lines(
     """Parse concordance lines from CWB.
 
     Trim the context of each row to the context limits of `corpus`, and leave out the attributes that `query_corpus`
-    shows only for the limits. The rows of an aligned corpus are not trimmed.
+    shows only for the limits. The rows of an aligned corpus are not trimmed. Leave out the rows of an aligned corpus
+    not paired with the base corpus in `corpus`, which CQP prints for an alignment attribute among the shown attributes.
 
     Args:
         concordance_params: Parsed concordance parameters.
         corpus: Name of the corpus being queried.
         lines: Iterable of raw concordance lines from CWB.
-        attrs: Available CWB attributes by corpus and attribute type, in CQP output order.
+        attrs: Available CWB attributes of the corpora in `corpus` by corpus and attribute type, in CQP output order.
         abort_signal: Optional signal to abort processing.
 
     Returns:
@@ -1980,6 +1983,12 @@ def query_parse_lines(
 
         # Parse header to get aligned corpus info and position
         aligned, position, line = _parse_line_header(raw_line)
+
+        # Skip the lines of an aligned corpus not paired with the base corpus in `corpus` (as in `BASE|ALIGNED`):
+        # `attrs` has no attributes for it, and it may not be authorized. CQP prints such lines when the corpus is in
+        # the shown attributes, as a requested attribute or as the unit of a context limit.
+        if aligned and aligned not in attrs:
+            continue
 
         # Parse PrintStructures (only for non-aligned lines)
         if aligned:
