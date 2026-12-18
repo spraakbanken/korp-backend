@@ -33,6 +33,9 @@ ATTRIBUTE_SEPARATOR = "\x1f"
 TOKEN_SEPARATOR = "\x1e"
 STRUCTURE_DELIMITER = "\x1d"
 
+# The oldest version of CQP that Korp supports: the first with all the separator options above
+MIN_CQP_VERSION = (3, 4, 25)
+
 UNDEF_VALUE = "__UNDEF__"
 
 
