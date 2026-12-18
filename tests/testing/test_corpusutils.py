@@ -325,3 +325,24 @@ struct_attributes:
         self._assert_get_attrs_result(
             header + self.vrt_content, attrsfile, result_pos, result_struct, corpus_file, encoder
         )
+
+
+class TestEncodeCorpus:
+    """Tests for CWBEncoder.encode_corpus."""
+
+    @staticmethod
+    def test_reencode_removes_earlier_data(
+        corpus_file: Callable[[str, str], Path], corpus_test_data_root: Path, encoder: CWBEncoder
+    ) -> None:
+        """Test that encoding a corpus again removes its earlier data, so that no stale files are left."""
+        corpus_id = "reencoded"
+        data_dir = corpus_test_data_root / "data" / corpus_id
+        vrt_file = corpus_file(
+            f"{corpus_id}.vrt", "<!-- #vrt positional-attributes: word lemma -->\n<text>\nA\ta\n</text>\n"
+        )
+        encoder.encode_corpus(corpus_id, vrt_file, vrt_file.parent)
+        assert (data_dir / "lemma.lexicon").is_file()
+        vrt_file.write_text("<!-- #vrt positional-attributes: word -->\n<text>\nB\n</text>\n", encoding="utf-8")
+        encoder.encode_corpus(corpus_id, vrt_file, vrt_file.parent)
+        assert (data_dir / "word.lexicon").read_bytes() == b"B\0"
+        assert not (data_dir / "lemma.lexicon").exists()

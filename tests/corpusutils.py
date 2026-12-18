@@ -237,7 +237,10 @@ class CWBEncoder:
         """Run cwb-encode for `vrt_file` for `corpus_id`."""
         attrs = self._get_attrs(vrt_file, corpus_src_dir)
         data_dir = self._datarootdir / corpus_id
-        data_dir.mkdir(exist_ok=True, parents=True)
+        # Remove any earlier data, such as an outdated corpus copied from the cache, as cwb-makeall would keep its
+        # indexes
+        shutil.rmtree(data_dir, ignore_errors=True)
+        data_dir.mkdir(parents=True)
         subprocess.run(
             [
                 self._cwb_encode,
