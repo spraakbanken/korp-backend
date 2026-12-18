@@ -1,0 +1,23 @@
+<!-- #vrt positional-attributes: word lemma -->
+<!-- #vrt structural-attributes: text:0+id sentence:0+id -->
+<!-- The corpus aligned with testcorpus8 -->
+<text id="t1">
+<sentence id="s1">
+Katten	katt
+satt	sitta
+.	.
+</sentence>
+<sentence id="s2">
+En	en
+stor	stor
+hund	hund
+skällde	skälla
+.	.
+</sentence>
+</text>
+<text id="t2">
+<sentence id="s4">
+Fåglar	fågel
+sjunger	sjunga
+</sentence>
+</text>

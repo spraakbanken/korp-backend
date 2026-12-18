@@ -81,6 +81,19 @@ def concordance_sample_testcorpus7(concordance_sample_testcorpus: Callable[..., 
 
 
 @pytest.fixture
+def concordance_testcorpus8(concordance_testcorpus: Callable[..., dict]) -> Callable[..., dict]:
+    """Return function returning JSON response for `/concordance` to testcorpus8.
+
+    The returned function takes the same parameters as the one returned by `concordance_testcorpus`.
+    """
+
+    def _concordance_testcorpus8(cqp: str, params: dict | None = None, **kwargs: Any) -> dict:
+        return concordance_testcorpus(cqp, {"corpora": "testcorpus8", **(params or {})}, **kwargs)
+
+    return _concordance_testcorpus8
+
+
+@pytest.fixture
 def concordance_testcorpus_kwic_rows(
     concordance_testcorpus: Callable[..., dict],
 ) -> Callable[..., dict]:
@@ -624,3 +637,225 @@ class TestConcordanceContext:
         row = data["kwic"][0]
         assert _row_words(row) == ["p1s2w1", "p1s2w2"]
         assert _row_match(row) == (1, 2)
+
+
+def _kwic_token(word: str, attributes: dict | None = None, structs: dict | None = None) -> dict:
+    """Return a KWIC token with `word`, positional `attributes` and `structs`, if any."""
+    token: dict[str, Any] = {"word": word, "attributes": attributes or {}}
+    if structs:
+        token["structs"] = structs
+    return token
+
+
+class TestConcordanceKWIC:
+    """Tests for the content of the KWIC rows of `/concordance`.
+
+    testcorpus8 has the positional attributes `word`, `lemma` and `pos`, and its sentences are in paragraphs and texts.
+    Its texts have a title, and it has a `hi` structure with the attribute `rend` in sentence s2 ("A big dog barked .",
+    corpus positions 4-8). Its sentences are aligned with those of testcorpus9 (which has `word` and `lemma`), except
+    for sentence s3 ("Unaligned words", positions 9-10).
+    """
+
+    @staticmethod
+    def test_positional_attributes(concordance_testcorpus8: Callable[..., dict]) -> None:
+        """Test the values of positional attributes and the match."""
+        data = concordance_testcorpus8('[word="cat"]', {"attributes": "lemma,pos", "default_context": "1 sentence"})
+        assert data["kwic"] == [
+            {
+                "corpus": "testcorpus8",
+                "matches": [{"start": 1, "end": 2, "position": 1}],
+                "tokens": [
+                    _kwic_token("The", {"lemma": "the", "pos": "DT"}),
+                    _kwic_token("cat", {"lemma": "cat", "pos": "NN"}),
+                    _kwic_token("sat", {"lemma": "sit", "pos": "VB"}),
+                    _kwic_token(".", {"lemma": ".", "pos": "PUNCT"}),
+                ],
+            }
+        ]
+
+    @staticmethod
+    @pytest.mark.parametrize(
+        ("cqp", "expected_tokens"),
+        [
+            # A structure without values (`hi`) and one of its attributes (`hi_rend`) opening at the same token are
+            # merged, and so are their ends. `text_title` is requested but not in the row.
+            (
+                '[word="dog"]',
+                [
+                    _kwic_token("A", structs={"open": [{"sentence": {"id": "s2"}}]}),
+                    _kwic_token("big", structs={"open": [{"hi": {"rend": "bold"}}]}),
+                    _kwic_token("dog", structs={"close": ["hi"]}),
+                    _kwic_token("barked"),
+                    _kwic_token(".", structs={"close": ["sentence", "paragraph"]}),
+                ],
+            ),
+            # Nested structures opening and closing at the same token
+            (
+                '[word="words"]',
+                [
+                    _kwic_token("Unaligned", structs={"open": [{"paragraph": {}}, {"sentence": {"id": "s3"}}]}),
+                    _kwic_token("words", structs={"close": ["sentence", "paragraph", "text"]}),
+                ],
+            ),
+        ],
+    )
+    def test_structures(concordance_testcorpus8: Callable[..., dict], cqp: str, expected_tokens: list[dict]) -> None:
+        """Test the structures opening and closing at the tokens."""
+        data = concordance_testcorpus8(
+            cqp, {"attributes": "text,text_title,paragraph,sentence_id,hi,hi_rend", "default_context": "1 sentence"}
+        )
+        assert len(data["kwic"]) == 1
+        assert data["kwic"][0]["tokens"] == expected_tokens
+
+    @staticmethod
+    @pytest.mark.parametrize(
+        ("cqp", "expected_structs"),
+        [
+            # `hi_rend` has no value outside a `hi` structure
+            ('[word="cat"]', {"text_title": "First text", "paragraph_id": "p1", "sentence_id": "s1", "hi_rend": None}),
+            (
+                '[word="dog"]',
+                {"text_title": "First text", "paragraph_id": "p1", "sentence_id": "s2", "hi_rend": "bold"},
+            ),
+        ],
+    )
+    def test_struct_attributes(
+        concordance_testcorpus8: Callable[..., dict], cqp: str, expected_structs: dict[str, str | None]
+    ) -> None:
+        """Test `struct_attributes`, also with a structure without values (`hi`) and one missing from the corpus."""
+        data = concordance_testcorpus8(
+            cqp, {"struct_attributes": "text_title,nosuch,paragraph_id,sentence_id,hi,hi_rend"}
+        )
+        assert len(data["kwic"]) == 1
+        assert data["kwic"][0]["structs"] == expected_structs
+
+    @staticmethod
+    @pytest.mark.parametrize(
+        ("cqp", "expected_words", "expected_match"),
+        [
+            ('[word="big"] [word="dog"]', ["A", "big", "dog", "barked", "."], {"start": 1, "end": 3, "position": 5}),
+            # No left context, as the match is at the start of the corpus
+            ('[word="The"]', ["The", "cat", "sat", "."], {"start": 0, "end": 1, "position": 0}),
+            # No right context, as the match is at the end of the sentence
+            ('[word="sing"]', ["Birds", "sing"], {"start": 1, "end": 2, "position": 12}),
+        ],
+    )
+    def test_match(
+        concordance_testcorpus8: Callable[..., dict], cqp: str, expected_words: list[str], expected_match: dict
+    ) -> None:
+        """Test the match of a row."""
+        data = concordance_testcorpus8(cqp, {"default_context": "1 sentence"})
+        assert len(data["kwic"]) == 1
+        row = data["kwic"][0]
+        assert _row_words(row) == expected_words
+        assert row["matches"] == [expected_match]
+
+    @staticmethod
+    def test_aligned(concordance_testcorpus8: Callable[..., dict]) -> None:
+        """Test the rows of an aligned corpus, which has only some of the attributes, also with no alignment."""
+        data = concordance_testcorpus8(
+            '[word="dog"] | [word="words"] | [word="sing"]',
+            {
+                "corpora": "testcorpus8|testcorpus9",
+                "attributes": "lemma,pos,sentence_id",
+                "struct_attributes": "sentence_id",
+                "default_context": "1 sentence",
+            },
+        )
+        kwic = data["kwic"]
+        assert [row["corpus"] for row in kwic] == 3 * ["testcorpus8|testcorpus9"]
+        assert [row["structs"] for row in kwic] == [{"sentence_id": sentence_id} for sentence_id in ["s2", "s3", "s4"]]
+        assert [_row_words(row) for row in kwic] == [
+            ["A", "big", "dog", "barked", "."],
+            ["Unaligned", "words"],
+            ["Birds", "sing"],
+        ]
+        assert kwic[0]["aligned"] == {
+            "testcorpus9": [
+                _kwic_token("En", {"lemma": "en"}, {"open": [{"sentence": {"id": "s2"}}]}),
+                _kwic_token("stor", {"lemma": "stor"}),
+                _kwic_token("hund", {"lemma": "hund"}),
+                _kwic_token("skällde", {"lemma": "skälla"}),
+                _kwic_token(".", {"lemma": "."}, {"close": ["sentence"]}),
+            ]
+        }
+        # No alignment found
+        assert "aligned" not in kwic[1]
+        assert kwic[2]["aligned"] == {
+            "testcorpus9": [
+                _kwic_token("Fåglar", {"lemma": "fågel"}, {"open": [{"sentence": {"id": "s4"}}]}),
+                _kwic_token("sjunger", {"lemma": "sjunga"}, {"close": ["sentence"]}),
+            ]
+        }
+
+    @staticmethod
+    @pytest.mark.parametrize(
+        "params", [{"attributes": "word,testcorpus9"}, {"default_context": "1 sentence/1 testcorpus9"}]
+    )
+    def test_aligned_corpus_not_paired(concordance_testcorpus8: Callable[..., dict], params: dict) -> None:
+        """Test that the rows of an aligned corpus not paired as `BASE|ALIGNED` in `corpora` are left out.
+
+        CQP prints them when the aligned corpus is a requested attribute or the unit of a context limit.
+        """
+        data = concordance_testcorpus8('[word="dog"]', {"default_context": "1 sentence", **params})
+        kwic = data["kwic"]
+        assert [_row_words(row) for row in kwic] == [["A", "big", "dog", "barked", "."]]
+        assert "aligned" not in kwic[0]
+
+    @staticmethod
+    def test_aligned_corpus_queried_not_paired(concordance_testcorpus8: Callable[..., dict]) -> None:
+        """Test that the rows of a corpus have no aligned rows of another queried corpus not paired with it."""
+        data = concordance_testcorpus8(
+            '[word="dog|hund"]',
+            {"corpora": "testcorpus8,testcorpus9", "attributes": "word,testcorpus9", "default_context": "1 sentence"},
+        )
+        kwic = data["kwic"]
+        assert [(row["corpus"], _row_words(row)) for row in kwic] == [
+            ("testcorpus8", ["A", "big", "dog", "barked", "."]),
+            ("testcorpus9", ["En", "stor", "hund", "skällde", "."]),
+        ]
+        assert all("aligned" not in row for row in kwic)
+
+    @staticmethod
+    @pytest.mark.usefixtures("corpora")
+    def test_aligned_corpus_not_authorized(app_factory: Callable[..., Any]) -> None:
+        """Test that the rows of an aligned corpus not paired as `BASE|ALIGNED` are left out also if it is protected.
+
+        The authorization is checked only for the corpora in `corpora`, so leaving out the rows keeps the content of an
+        aligned corpus that the user may not access out of the response.
+        """
+
+        class _Authorizer:
+            """An authorizer that denies access to testcorpus9."""
+
+            @staticmethod
+            async def check_authorization(corpora: list[str], _auth_ctx: Any) -> tuple[bool, list[str], str | None]:
+                unauthorized = [corpus for corpus in corpora if corpus == "testcorpus9"]
+                return not unauthorized, unauthorized, None
+
+        app = app_factory()
+        params = {"cqp": '[word="dog"]', "attributes": "word,testcorpus9", "default_context": "1 sentence"}
+        with TestClient(app) as client:
+            app.state.authorizer = _Authorizer()
+            response = client.get("/concordance", params={"corpora": "testcorpus8", "cache": "false", **params})
+            paired_response = client.get(
+                "/concordance", params={"corpora": "testcorpus8|testcorpus9", "cache": "false", **params}
+            )
+        assert paired_response.status_code == HTTPStatus.FORBIDDEN
+        assert response.status_code == HTTPStatus.OK
+        kwic = response.json()["kwic"]
+        assert [_row_words(row) for row in kwic] == [["A", "big", "dog", "barked", "."]]
+        assert "aligned" not in kwic[0]
+        assert "hund" not in response.text
+
+    @staticmethod
+    def test_free_order(concordance_testcorpus8: Callable[..., dict]) -> None:
+        """Test that a free-order search merges the rows of the matches with the same context."""
+        data = concordance_testcorpus8(
+            '[word="dog"] [word="big"]',
+            {"free_order": "true", "default_within": "sentence", "default_context": "1 sentence"},
+        )
+        assert len(data["kwic"]) == 1
+        row = data["kwic"][0]
+        assert _row_words(row) == ["A", "big", "dog", "barked", "."]
+        assert row["matches"] == [{"start": 1, "end": 2, "position": 5}, {"start": 2, "end": 3, "position": 6}]
