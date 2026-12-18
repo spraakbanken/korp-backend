@@ -30,6 +30,10 @@ Version 9 is a breaking rewrite of the backend and its HTTP API.
 - Added `ALLOW_CACHE_BYPASS` (default `false`) to control whether requests can bypass server caching with `cache=false`.
 - Added `sort_corpora` to `/concordance` and `CONCORDANCE_SORT_CORPORA_DEFAULT` (default `true`), so that concordances
   can follow the order of the corpora in the request instead of their sorted order.
+- Added combined context values such as `3 line/1 sentence`, whose context parts separated by `/` give the context
+  within all of them, to `default_context`, `context`, `left_context` and `right_context` of `/concordance` and
+  `/concordance/sample`, and to `default_context` of `/dependency-relations/sentences` and
+  `/dependency-relations/time/sentences`.
 
 ### Changed
 
@@ -105,10 +109,17 @@ Version 9 is a breaking rewrite of the backend and its HTTP API.
 - Fixed a registry file that Corpus Workbench cannot parse making every CQP request fail.
 - Fixed `/info` failing with the `plugins.auth` and `plugins.auth_jwt` authorization plugins when the registry contains
   a corpus whose data Corpus Workbench cannot read. Such corpora are now listed as protected.
+- Fixed `/concordance`, `/concordance/sample`, `/dependency-relations/sentences` and
+  `/dependency-relations/time/sentences` failing when `attributes` names a corpus aligned with a queried corpus
+  without the request pairing them as `BASE|ALIGNED`. Its aligned rows are now left out.
 
 ### Removed
 
 - Removed `/struct_values`; use `/attribute-values` with the `attributes` parameter.
+- Removed support for character-based contexts, such as `20 chars`, in `default_context`, `context`, `left_context`
+  and `right_context` of `/concordance` and `/concordance/sample`, and in `default_context` of
+  `/dependency-relations/sentences` and `/dependency-relations/time/sentences`, as CQP cuts such contexts in the
+  middle of words. They now return a 422 error.
 - Removed the `/` alias for `/info`.
 - Removed form-encoded POST requests. POST operations now accept strict `application/json` bodies.
 
