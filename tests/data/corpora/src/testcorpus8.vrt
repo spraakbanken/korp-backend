@@ -1,6 +1,6 @@
 <!-- #vrt positional-attributes: word lemma pos -->
 <!-- #vrt structural-attributes: text:0+id+title paragraph:0+id sentence:0+id hi:0+rend -->
-<!-- Aligned with testcorpus9 by sentences in testcorpus8.align, except for sentence s3. -->
+<!-- Aligned with testcorpus9 by sentences in testcorpus8.align, except for sentences s3 and s5. -->
 <text id="t1" title="First text">
 <paragraph id="p1">
 <sentence id="s1">
@@ -31,6 +31,13 @@ words	word	NNS
 <sentence id="s4">
 Birds	bird	NNS
 sing	sing	VB
+</sentence>
+<sentence id="s5">
+Old	old	JJ
+---:::	---:::	SYM
+and	and	CC
+:::---	:::---	SYM
+delimiters	delimiter	NNS
 </sentence>
 </paragraph>
 </text>
