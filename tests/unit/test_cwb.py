@@ -15,7 +15,7 @@ from unittest.mock import Mock
 import pytest
 
 from korp.config import Settings
-from korp.cqp import END_OF_LINE, CQPError
+from korp.cqp import END_OF_LINE, MIN_CQP_VERSION, CQPError
 from korp.cwb import CWB
 from korp.dependencies import AbortSignal
 from tests.corpusutils import CORPUS_WITHOUT_DATA, copy_corpus, write_broken_registry_file
@@ -590,3 +590,35 @@ class TestRunCqpMocked:
         )
 
         assert list(mock_cwb.run_cqp("x;")) == ["out"]
+
+
+class TestGetCqpVersion:
+    """Tests for `CWB.get_cqp_version`."""
+
+    @staticmethod
+    def test_real_cqp(cwb: CWB) -> None:
+        """The real CQP reports a supported version."""
+        version = cwb.get_cqp_version()
+
+        assert version is not None
+        assert version >= MIN_CQP_VERSION
+
+    @staticmethod
+    @pytest.mark.parametrize(
+        ("stdout", "expected"),
+        [
+            (b"CQP version 3.5.1\n", (3, 5, 1)),
+            (b"CQP version 3.4.24\n", (3, 4, 24)),
+            (b"CQP version 3.10.2-beta\n", (3, 10, 2)),
+            (b"Something else\n", None),
+            (b"", None),
+        ],
+    )
+    def test_mocked(
+        mock_cwb: CWB, fake_popen: FakePopenFactory, stdout: bytes, expected: tuple[int, ...] | None
+    ) -> None:
+        """The version is read from the first line of the output, or `None` if it is not there."""
+        processes = fake_popen(stdout=stdout)
+
+        assert mock_cwb.get_cqp_version() == expected
+        assert len(processes) == 1
