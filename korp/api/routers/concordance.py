@@ -3,8 +3,10 @@
 import base64
 import binascii
 import dataclasses
+import itertools
 import os
 import random
+import re
 import uuid
 import zlib
 from collections import defaultdict
@@ -652,11 +654,11 @@ class ConcordanceParameters:
     def shown_attributes(self, corpus: str) -> set[str]:
         """Return the attributes for CQP to show for `corpus`: the requested ones and the units of its context limits.
 
-        `query_corpus` shows these, so `query_parse_lines` must recognize all of them, as the tags of an unrecognized
-        structural attribute would be left in the words. It takes the positional attributes from this method and the
-        structural attributes of the context limits from `context_limit_units`. An alignment attribute among the shown
-        attributes makes CQP print the aligned rows of its corpus, which `query_parse_lines` leaves out unless `corpus`
-        pairs it with the base corpus.
+        `query_corpus` shows these, so `query_parse_lines` must recognize all of them: a positional attribute that it
+        does not expect would change the number of values in the tokens, so that the lines could not be parsed. It takes
+        the positional attributes from this method and the structural attributes of the context limits from
+        `context_limit_units`. An alignment attribute among the shown attributes makes CQP print the aligned rows of its
+        corpus, which `query_parse_lines` leaves out unless `corpus` pairs it with the base corpus.
 
         Args:
             corpus: Name of the corpus being queried.
@@ -694,6 +696,16 @@ class ConcordanceParameters:
         new_limits = defaultdict(self.context_limits.default_factory, self.context_limits)
         new_limits[corpus] = (left_limits, right_limits)
         return dataclasses.replace(self, context=new_context, context_limits=new_limits)
+
+    def printed_struct_attributes(self) -> list[str]:
+        """Return the structural attributes `struct_attributes` in a fixed order, for CQP's option `PrintStructures`.
+
+        CQP prints their values in this order, so `query_parse_lines` uses it to parse them.
+
+        Returns:
+            The names of the structural attributes, sorted.
+        """
+        return sorted(self.struct_attributes)
 
 
 def _end_from_offset_limit(offset: int, limit: int) -> int:
@@ -1595,9 +1607,17 @@ def query_corpus(
         else:
             cmd.append(f"set LeftContext {context[0]};")
             cmd.append(f"set RightContext {context[1]};")
-        cmd.append(f"set LeftKWICDelim '{cqp.LEFT_DELIM} '; set RightKWICDelim ' {cqp.RIGHT_DELIM}';")
+        cmd.append(
+            f"set AttributeSeparator '{cqp.ATTRIBUTE_SEPARATOR}'; set TokenSeparator '{cqp.TOKEN_SEPARATOR}'; "
+            f"set StructureDelimiter '{cqp.STRUCTURE_DELIMITER}';"
+        )
+        # The match delimiters are tokens of their own
+        cmd.append(
+            f"set LeftKWICDelim '{cqp.LEFT_DELIM}{cqp.TOKEN_SEPARATOR}'; "
+            f"set RightKWICDelim '{cqp.TOKEN_SEPARATOR}{cqp.RIGHT_DELIM}';"
+        )
         if struct_attributes:
-            cmd.append(f"set PrintStructures '{', '.join(struct_attributes)}';")
+            cmd.append(f"set PrintStructures '{', '.join(concordance_params.printed_struct_attributes())}';")
         cmd.append("set ExternalSort yes;")
         cmd += sortcmd
         if free_order and retcode == cqp.QueryOptimizeResult.SUCCESS:
@@ -1663,11 +1683,12 @@ def _parse_line_header(line: str) -> tuple[str | None, int | None, str]:
         line: Raw concordance line from CWB.
 
     Returns:
-        A tuple of (aligned_corpus, position, remaining_line).
-        If this is an aligned corpus result, aligned_corpus is set and position is None.
-        Otherwise, aligned_corpus is None and position contains the match position.
+        A tuple of (`aligned_corpus`, `position`, `remaining_line`). The remaining line is without the space after the
+        header. If this is an aligned corpus result, `aligned_corpus` is set and `position` is `None`. Otherwise,
+        `aligned_corpus` is `None` and `position` contains the match position.
     """
     header, remainder = line.split(":", 1)
+    remainder = remainder.removeprefix(" ")
     if header.startswith("-->"):
         # For aligned corpora, every other line is the aligned result
         return utils.normalize_corpus_id(header[3:]), None, remainder
@@ -1675,60 +1696,110 @@ def _parse_line_header(line: str) -> tuple[str | None, int | None, str]:
     return None, int(header), remainder
 
 
-def _parse_line_structs(line: str, ls_attrs: set[str]) -> tuple[dict[str, str | None], str]:
-    """Parse PrintStructures from a concordance line.
+def _split_line(line: str) -> tuple[str, list[str], dict[str, int]]:
+    """Split a concordance line of the query corpus into its `PrintStructures` prefix and its words.
+
+    The line has the `PrintStructures` prefix (an empty string if none) and the words of the left context, the match
+    and the right context, all separated by `cqp.TOKEN_SEPARATOR`. The match is delimited by `cqp.LEFT_DELIM` and
+    `cqp.RIGHT_DELIM`, each of them a word of its own.
 
     Args:
-        line: The line content after the header.
-        ls_attrs: Set of structural CWB attributes to extract.
+        line: The line after the header.
 
     Returns:
-        A tuple of (linestructs dict, remaining line content).
+        A tuple of the prefix (an empty string if none), the words without the match delimiters, and the match with
+        its `start` and `end` (exclusive) word indices.
+
+    Raises:
+        ValueError: If the line does not have both match delimiters.
     """
-    if not ls_attrs:
-        return {}, line
+    # CQP adds a token separator before the first word even without a prefix, as the line already contains the match
+    # position then (`add_sep_to_line_if_not_empty` in cqp/concordance.c). The prefix cannot contain a token separator,
+    # so the first one ends it.
+    prefix, *words = line.split(cqp.TOKEN_SEPARATOR)
+    try:
+        start = words.index(cqp.LEFT_DELIM)
+        end = words.index(cqp.RIGHT_DELIM, start)
+    except ValueError:
+        raise ValueError("No match delimiters") from None
+    del words[end], words[start]
+    return prefix, words, {"start": start, "end": end - 1}
 
-    if ":  " in line:
-        lineattr, line = line.rsplit(":  ", 1)
-    else:
-        # Sometimes, depending on context, CWB uses only one space instead of two as a separator
-        lineattr, line = line.split(">: ", 1)
-        lineattr += ">"
 
-    lineattrs = lineattr[2:-1].split("><")
+def _parse_line_structs(prefix: str, struct_attrs: list[str]) -> dict[str, str | None]:
+    """Parse the values of the structural attributes in the `PrintStructures` prefix of a concordance line.
 
-    # Handle "><" in attribute values
-    if len(lineattrs) != len(ls_attrs):
-        new_lineattrs = []
-        for la in lineattrs:
-            if la.split(" ", 1)[0] not in ls_attrs:
-                new_lineattrs[-1] += "><" + la
-            else:
-                new_lineattrs.append(la)
-        lineattrs = new_lineattrs
+    The prefix has `<name value>` for each attribute printed, in the order of `struct_attrs`, followed by `: `. CQP
+    leaves out the attributes without values, and it prints `<name>` for an attribute whose structure does not contain
+    the match. A value can contain `><`: only if it is followed by the name of an attribute that comes later in
+    `struct_attrs` and a space or `>`, the value is cut there.
 
+    Args:
+        prefix: The prefix, or an empty string if the line has none.
+        struct_attrs: The structural attributes for `PrintStructures` that are in the corpus, in its order.
+
+    Returns:
+        The value of each attribute printed by its name, `None` for an attribute printed without a value.
+
+    Raises:
+        ValueError: If the prefix does not have the attributes in `struct_attrs` in their order.
+    """
+    if not prefix:
+        return {}
+    if not (prefix.startswith("<") and prefix.endswith(">: ")):
+        raise ValueError(f"Invalid PrintStructures prefix {prefix!r}")
+    names_pattern = "|".join(re.escape(name) for name in struct_attrs)
     linestructs: dict[str, str | None] = {}
-    for s in lineattrs:
-        if s in ls_attrs:
-            linestructs[s] = None
-        else:
-            s_key, s_val = s.split(" ", 1)
-            linestructs[s_key] = s_val
+    last_index = -1
+    # Without the `<` at the start and `>: ` at the end, so the tags are separated by `><`
+    for part in re.split(rf"><(?=(?:{names_pattern})(?:[ >]|$))", prefix[1:-3]):
+        name, has_value, value = part.partition(" ")
+        index = struct_attrs.index(name) if name in struct_attrs else -1
+        if index > last_index:
+            linestructs[name] = value if has_value else None
+            last_index = index
+            continue
+        # An attribute that is not after the previous one is part of the value of the previous one
+        previous_value = linestructs[struct_attrs[last_index]] if last_index >= 0 else None
+        if previous_value is None:
+            raise ValueError(f"Invalid PrintStructures prefix {prefix!r}")
+        linestructs[struct_attrs[last_index]] = previous_value + "><" + part
+    return linestructs
 
-    return linestructs, line
 
+def _split_word(word: str) -> tuple[list[str], str, list[str]]:
+    """Split a word of a concordance line into its opening structure tags, its values and its closing structure tags.
 
-@dataclass
-class _TokenParseState:
-    """State maintained while parsing tokens from a concordance line."""
+    Each tag is enclosed in `cqp.STRUCTURE_DELIMITER`, so splitting the word on it gives the tags at the odd indices.
+    The values of the positional attributes are at the even index between the opening and closing tags, and the other
+    even indices have empty strings.
 
-    struct: str | None = None
-    struct_value: list[str] = dataclasses.field(default_factory=list)
-    structs: dict = dataclasses.field(default_factory=dict)
-    # The structures of the context limits starting and ending at the current token
-    limit_starts: set[str] = dataclasses.field(default_factory=set)
-    limit_ends: set[str] = dataclasses.field(default_factory=set)
-    token_index: int = 0
+    Args:
+        word: The word, with the tags and values of a token.
+
+    Returns:
+        A tuple of the opening tags, such as `<sentence_id s1>`, the values of the positional attributes, and the
+        closing tags, such as `</sentence_id>`.
+
+    Raises:
+        ValueError: If the structure delimiters do not enclose the tags before and after the values.
+    """
+    # Most words have no tags
+    if cqp.STRUCTURE_DELIMITER not in word:
+        return [], word, []
+    parts = word.split(cqp.STRUCTURE_DELIMITER)
+    tags = parts[1::2]
+    opening_tags = list(itertools.takewhile(lambda tag: not tag.startswith("</"), tags))
+    closing_tags = tags[len(opening_tags) :]
+    values_index = 2 * len(opening_tags)
+    if (
+        len(parts) % 2 == 0
+        or any(parts[:values_index:2])
+        or any(parts[values_index + 2 :: 2])
+        or not all(tag.startswith("</") for tag in closing_tags)
+    ):
+        raise ValueError(f"Invalid structure tags in {word!r}")
+    return opening_tags, parts[values_index], closing_tags
 
 
 @dataclass(frozen=True, slots=True)
@@ -1747,126 +1818,89 @@ def _parse_tokens(
     p_attrs: list[str],
     s_attrs: set[str],
     limit_s_attrs: set[str],
-) -> tuple[list[dict], dict[str, int], list[_LimitBoundaries]]:
+) -> tuple[list[dict], list[_LimitBoundaries]]:
     """Parse tokens from concordance line words.
+
+    Each word has the values of the positional attributes, separated by `cqp.ATTRIBUTE_SEPARATOR`, and the structure
+    tags, enclosed in `cqp.STRUCTURE_DELIMITER` (see `_split_word`). The tags of the structural attributes in neither
+    `s_attrs` nor `limit_s_attrs` are ignored.
 
     The boundaries of the structural attributes of the context limits are returned separately under their exact names,
     because the tokens give the end of an attribute whose name contains an underscore, and the start of one with values,
     under the part before the underscore: `</line_group>` closes `line`, and `<sentence_id s1>` opens `sentence`.
 
-    A word that cannot be parsed raises `IndexError` or `ValueError`, which `query_parse_lines` catches:
-    - `IndexError` if nothing is left of a word after its structure tags, for example because a structural attribute
-      value contains `>` followed by a space;
-    - `ValueError` if a word has fewer positional attribute values than `p_attrs`, for example because a value contains
-      a space, or if a structural attribute with values whose name contains no underscore, such as `line` in
-      `<line 1>`, is in `s_attrs`.
+    A word that cannot be parsed raises `ValueError`, which `query_parse_lines` catches. That is the case if:
+    - its structure tags are invalid;
+    - it has a different number of positional attribute values than `p_attrs`;
+    - a structural attribute with values whose name contains no underscore, such as `line` in `<line 1>`, is in
+      `s_attrs`.
 
     Args:
-        words: List of space-separated words from the concordance line.
+        words: List of words from the concordance line.
         p_attrs: List of positional CWB attributes to extract.
         s_attrs: Set of structural CWB attributes to recognize and include in the tokens.
         limit_s_attrs: Set of structural CWB attributes of the context limits to recognize and return as limit
             boundaries. They are included in the tokens only if they are also in `s_attrs`.
 
     Returns:
-        A tuple of the tokens, the match with its `start` and `end` (exclusive) token indices if found, and the
-        context limit boundaries at each token.
+        A tuple of the tokens and the context limit boundaries at each token.
     """
-    nr_splits = len(p_attrs) - 1
-    recognized_s_attrs = s_attrs | limit_s_attrs
-    state = _TokenParseState()
     tokens: list[dict] = []
-    match: dict[str, int] = {}
     limit_boundaries: list[_LimitBoundaries] = []
 
-    for raw_word in words:
-        word = raw_word
-        if state.struct:
-            # Structural attrs can be split in the middle (<s_n 123>),
-            # so we need to finish the structure here
-            if ">" not in word:
-                state.struct_value.append(word)
+    for word in words:
+        opening_tags, values, closing_tags = _split_word(word)
+        structs: dict = {}
+        limit_starts: set[str] = set()
+        limit_ends: set[str] = set()
+
+        for tag in opening_tags:
+            struct, has_value, struct_value = tag[1:-1].partition(" ")
+            if struct in limit_s_attrs:
+                limit_starts.add(struct)
+            if struct not in s_attrs:
                 continue
-
-            struct_v, word = word.split(">", 1)
-            if state.struct in s_attrs:
-                struct_tag, struct_attr = state.struct.split("_", 1)
-                state.structs.setdefault("open", {}).setdefault(struct_tag, {})
-                state.structs["open"][struct_tag][struct_attr] = " ".join([*state.struct_value, struct_v])
-            state.struct = None
-            state.struct_value = []
-
-        # We use special delimiters to see when we enter and leave the match region
-        if word == cqp.LEFT_DELIM:
-            match["start"] = state.token_index
-            continue
-        if word == cqp.RIGHT_DELIM:
-            match["end"] = state.token_index
-            continue
-
-        # We read all structural attributes that are opening (from the left)
-        while word[0] == "<":
-            if word[1:] in recognized_s_attrs:
-                # We have found a structural attribute with a value (<s_n 123>).
-                # We continue to the next word to get the value
-                state.struct = word[1:]
-                if state.struct in limit_s_attrs:
-                    state.limit_starts.add(state.struct)
-                break
-            if ">" in word and word[1 : word.find(">")] in recognized_s_attrs:
-                # We have found a structural attribute without a value (<s>)
-                struct_name, word = word[1:].split(">", 1)
-                if struct_name in s_attrs:
-                    state.structs.setdefault("open", {}).setdefault(struct_name, {})
-                if struct_name in limit_s_attrs:
-                    state.limit_starts.add(struct_name)
+            if has_value:
+                # A structural attribute with a value (`<s_n 123>`)
+                struct_tag, struct_attr = struct.split("_", 1)
+                structs.setdefault("open", {}).setdefault(struct_tag, {})[struct_attr] = struct_value
             else:
-                # What we've found is not a structural attribute
-                break
+                # A structural attribute without a value (`<s>`)
+                structs.setdefault("open", {}).setdefault(struct, {})
 
-        if state.struct:
-            # If we stopped in the middle of a struct (<s_n 123>),
-            # we need to continue with the next word
-            continue
-
-        # Now we read all s-attrs that are closing (from the right)
-        while word[-1] == ">" and "</" in word:
-            tempword, closing_struct = word[:-1].rsplit("</", 1)
-            if not tempword or closing_struct not in recognized_s_attrs:
-                break
-            word = tempword
+        # From the right, so that the closing tags keep their order in the word, and of the tags with the same part
+        # before the underscore, the last one is kept
+        for tag in reversed(closing_tags):
+            closing_struct = tag[2:-1]
             if closing_struct in limit_s_attrs:
-                state.limit_ends.add(closing_struct)
+                limit_ends.add(closing_struct)
             if closing_struct not in s_attrs:
                 continue
-            state.structs.setdefault("close", [])
+            structs.setdefault("close", [])
             closing_tag = closing_struct.split("_")[0]
-            if closing_tag not in state.structs["close"]:
-                state.structs["close"].insert(0, closing_tag)
+            if closing_tag not in structs["close"]:
+                structs["close"].insert(0, closing_tag)
 
-        # What's left is the word with its p-attrs
-        values = word.rsplit("/", nr_splits)
-        positional_attributes = {attr: cqp.translate_undef(val) for (attr, val) in zip(p_attrs, values, strict=True)}
+        positional_attributes = {
+            attr: cqp.translate_undef(val)
+            for (attr, val) in zip(p_attrs, values.split(cqp.ATTRIBUTE_SEPARATOR), strict=True)
+        }
         token: dict[str, str | dict | None] = {
             "word": positional_attributes.pop("word"),
             "attributes": positional_attributes,
         }
-        if state.structs:
+        if structs:
             # Convert dict into list
-            if "open" in state.structs:
-                state.structs["open"] = [{k: v} for k, v in state.structs["open"].items()]
-            token["structs"] = state.structs
-            state.structs = {}
+            if "open" in structs:
+                structs["open"] = [{k: v} for k, v in structs["open"].items()]
+            token["structs"] = structs
         tokens.append(token)
-        if state.limit_starts or state.limit_ends:
-            limit_boundaries.append(_LimitBoundaries(frozenset(state.limit_starts), frozenset(state.limit_ends)))
-            state.limit_starts.clear()
-            state.limit_ends.clear()
+        if limit_starts or limit_ends:
+            limit_boundaries.append(_LimitBoundaries(frozenset(limit_starts), frozenset(limit_ends)))
         else:
             limit_boundaries.append(_NO_LIMIT_BOUNDARIES)
-        state.token_index += 1
 
-    return tokens, match, limit_boundaries
+    return tokens, limit_boundaries
 
 
 # The context in words on each side of a match outside all structures of a structural context, as in CQP
@@ -2015,8 +2049,13 @@ def query_parse_lines(
     """Parse concordance lines from CWB.
 
     Trim the context of each row to the context limits of `corpus`, and leave out the attributes that `query_corpus`
-    shows only for the limits. The rows of an aligned corpus are not trimmed. Leave out the rows of an aligned corpus
-    not paired with the base corpus in `corpus`, which CQP prints for an alignment attribute among the shown attributes.
+    shows only for the limits. The rows of an aligned corpus are not trimmed.
+
+    Skip these lines:
+    - the lines that cannot be parsed, logging a single warning of them;
+    - the aligned lines of a skipped row;
+    - the lines of an aligned corpus not paired with the base corpus in `corpus`, which CQP prints for an alignment
+      attribute among the shown attributes.
 
     Args:
         concordance_params: Parsed concordance parameters.
@@ -2029,7 +2068,6 @@ def query_parse_lines(
         List of KWIC row dictionaries.
     """
     attributes = concordance_params.attributes
-    struct_attributes = concordance_params.struct_attributes
     free_order = concordance_params.free_order
     base_corpus = corpus.split("|", 1)[0]
 
@@ -2053,12 +2091,18 @@ def query_parse_lines(
     p_attrs = {name: [attr for attr in available["p"] if attr in active_p_attrs] for name, available in attrs.items()}
     s_attrs = {name: active_s_attrs.intersection(available["s"]) for name, available in attrs.items()}
     limit_s_attrs = {name: limit_units.intersection(available["s"]) for name, available in attrs.items()}
-    ls_attrs = {attr for attr in attrs[base_corpus]["s"] if attr in struct_attributes}
+    # The structural attributes for `PrintStructures` in its order, as CQP prints them
+    ls_attrs = [attr for attr in concordance_params.printed_struct_attributes() if attr in attrs[base_corpus]["s"]]
 
     last_line_span: tuple[int, int] | tuple[()] = ()
     kwic: list[dict] = []
     # Whether to skip the aligned lines that follow, because their row was skipped
     skip_aligned = True
+    # The position of the match of the current row
+    row_position = None
+    # The lines that cannot be parsed are logged once after the loop, as there may be many of them
+    nr_skipped_lines = 0
+    first_skipped_line: tuple[str, int | None, ValueError] | None = None
 
     for raw_line in lines:
         if abort_signal and abort_signal.is_set():
@@ -2066,49 +2110,45 @@ def query_parse_lines(
 
         # Parse header to get aligned corpus info and position
         aligned, position, line = _parse_line_header(raw_line)
-        if not aligned:
-            # Until the row is added
-            skip_aligned = True
-        elif skip_aligned:
-            continue
-
-        # Skip the lines of an aligned corpus not paired with the base corpus in `corpus` (as in `BASE|ALIGNED`):
-        # `attrs` has no attributes for it, and it may not be authorized. CQP prints such lines when the corpus is in
-        # the shown attributes, as a requested attribute or as the unit of a context limit.
-        if aligned and aligned not in attrs:
-            continue
-
-        # Parse PrintStructures (only for non-aligned lines)
         if aligned:
-            linestructs = {}
+            # Skip the lines of an aligned corpus not paired with the base corpus in `corpus` (as in `BASE|ALIGNED`):
+            # `attrs` has no attributes for it, and it may not be authorized. CQP prints such lines when the corpus is
+            # in the shown attributes, as a requested attribute or as the unit of a context limit.
+            if aligned not in attrs:
+                continue
+            # The aligned lines follow the line of their row
+            if skip_aligned or line == "(no alignment found)":
+                continue
         else:
-            linestructs, line = _parse_line_structs(line, ls_attrs)
+            # Skip the aligned lines of this row unless the row is added below
+            skip_aligned = True
+            row_position = position
 
-        # Parse tokens
-        words = line.split()
+        line_corpus = aligned or base_corpus
         try:
-            line_corpus = aligned or base_corpus
-            tokens, match, limit_boundaries = _parse_tokens(
+            if aligned:
+                # An aligned line has no `PrintStructures` prefix or match, and CQP adds no token separator before its
+                # first word
+                linestructs, words, match = {}, line.split(cqp.TOKEN_SEPARATOR), {}
+            else:
+                prefix, words, match = _split_line(line)
+                linestructs = _parse_line_structs(prefix, ls_attrs)
+            tokens, limit_boundaries = _parse_tokens(
                 words, p_attrs[line_corpus], s_attrs[line_corpus], limit_s_attrs[line_corpus]
             )
-        except (IndexError, ValueError):
-            # Attributes containing ">" or "<" can make some lines unparseable. We skip them
-            # until we come up with a better solution.
+        except ValueError as error:
+            nr_skipped_lines += 1
+            if first_skipped_line is None:
+                first_skipped_line = (line_corpus, row_position, error)
             continue
-
-        if position is not None:
-            match["position"] = position
 
         # Handle aligned corpus results, whose context is not limited
         if aligned:
-            if words != ["(no", "alignment", "found)"]:
-                _remove_positional_attributes(tokens, hidden_p_attrs)
-                kwic[-1].setdefault("aligned", {})[aligned] = tokens
+            _remove_positional_attributes(tokens, hidden_p_attrs)
+            kwic[-1].setdefault("aligned", {})[aligned] = tokens
             continue
 
-        # Skip rows where match start wasn't found (CQP bug with long sentences)
-        if "start" not in match:
-            continue
+        match["position"] = cast(int, position)
 
         # Trim before the free-order deduplication below, which compares the spans of the trimmed rows
         if left_limits or right_limits:
@@ -2136,6 +2176,16 @@ def query_parse_lines(
             kwic.append(kwic_row)
         skip_aligned = False
 
+    if first_skipped_line:
+        # The lines cannot be parsed if the corpus contains the separator characters of the CQP output, if a requested
+        # structural attribute with values has no underscore in its name (such as `line` in `<line 1>`), or because of a
+        # bug. The error message is truncated, as it may contain a long part of the line, with corpus content.
+        logger.warning(
+            "Skipped %d concordance lines of %s that cannot be parsed, the first of %s at position %s: %.200s",
+            nr_skipped_lines,
+            corpus,
+            *first_skipped_line,
+        )
     return kwic
 
 

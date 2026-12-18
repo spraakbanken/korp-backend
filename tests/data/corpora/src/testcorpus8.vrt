@@ -41,3 +41,14 @@ delimiters	delimiter	NNS
 </sentence>
 </paragraph>
 </text>
+<text id="t3" title="Special &gt;&lt; and &gt;:  characters">
+<paragraph id="p4">
+<sentence id="s6&gt;x">
+New York	New York	N N
+and/or	and/or	C/C
+&lt;b&gt;	x&lt;y	a&gt;b
+-->testcorpus9:	-->testcorpus9:	X
+.	.	PUNCT
+</sentence>
+</paragraph>
+</text>

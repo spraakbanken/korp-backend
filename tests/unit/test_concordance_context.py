@@ -12,7 +12,10 @@ from korp.api.routers.concordance import (
     query_parse_lines,
     split_context,
 )
-from korp.cqp import LEFT_DELIM, RIGHT_DELIM
+from korp.cqp import LEFT_DELIM, RIGHT_DELIM, STRUCTURE_DELIMITER, TOKEN_SEPARATOR
+
+SD = STRUCTURE_DELIMITER
+TS = TOKEN_SEPARATOR
 
 # Corpus position of the match in the KWIC rows, which trimming should not change
 POSITION = 100
@@ -402,11 +405,21 @@ class TestQueryParseLines:
         params.context_limits[corpus] = (limits, limits)
         attrs = {name: {"p": ["word"], "s": ["sentence"]} for name in ("src", "tgt")}
         lines = [
-            (
-                f"5: <sentence>a1 a2</sentence> <sentence>b1 {LEFT_DELIM} b2 {RIGHT_DELIM} b3</sentence> "
-                "<sentence>c1</sentence>"
+            TS.join(
+                [
+                    "5: ",
+                    f"{SD}<sentence>{SD}a1",
+                    f"a2{SD}</sentence>{SD}",
+                    f"{SD}<sentence>{SD}b1",
+                    LEFT_DELIM,
+                    "b2",
+                    RIGHT_DELIM,
+                    f"b3{SD}</sentence>{SD}",
+                    f"{SD}<sentence>{SD}c1{SD}</sentence>{SD}",
+                ]
             ),
-            "-->tgt: <sentence>x1 x2</sentence> <sentence>y1</sentence>",
+            "-->tgt: "
+            + TS.join([f"{SD}<sentence>{SD}x1", f"x2{SD}</sentence>{SD}", f"{SD}<sentence>{SD}y1{SD}</sentence>{SD}"]),
         ]
         kwic = query_parse_lines(params, corpus, lines, attrs)
         assert len(kwic) == 1
@@ -425,7 +438,11 @@ class TestQueryParseLines:
         limits = (ContextLimit(1, "other"),)
         params.context_limits[corpus] = (limits, limits)
         attrs = {name: {"p": ["word"], "s": []} for name in corpus.split("|")}
-        lines = [f"5: a1 {LEFT_DELIM} b1 {RIGHT_DELIM} c1", "-->tgt: x1 x2", "-->other: y1 y2"]
+        lines = [
+            TS.join(["5: ", "a1", LEFT_DELIM, "b1", RIGHT_DELIM, "c1"]),
+            "-->tgt: " + TS.join(["x1", "x2"]),
+            "-->other: " + TS.join(["y1", "y2"]),
+        ]
         kwic = query_parse_lines(params, corpus, lines, attrs)
         assert len(kwic) == 1
         assert kwic[0]["tokens"] == [{"word": word, "attributes": {}} for word in ["a1", "b1", "c1"]]
@@ -439,10 +456,18 @@ class TestQueryParseLines:
         params.context_limits["src"] = (limits, limits)
         attrs = {"src": {"p": ["word"], "s": ["line", "line_group"]}}
         lines = [
-            (
-                "5: <line_group><line>a1</line> <line>b1</line></line_group> "
-                f"<line_group><line>c1 {LEFT_DELIM} c2</line> {RIGHT_DELIM} <line>d1</line></line_group> "
-                "<line_group><line>e1</line></line_group>"
+            TS.join(
+                [
+                    "5: ",
+                    f"{SD}<line_group>{SD}{SD}<line>{SD}a1{SD}</line>{SD}",
+                    f"{SD}<line>{SD}b1{SD}</line>{SD}{SD}</line_group>{SD}",
+                    f"{SD}<line_group>{SD}{SD}<line>{SD}c1",
+                    LEFT_DELIM,
+                    f"c2{SD}</line>{SD}",
+                    RIGHT_DELIM,
+                    f"{SD}<line>{SD}d1{SD}</line>{SD}{SD}</line_group>{SD}",
+                    f"{SD}<line_group>{SD}{SD}<line>{SD}e1{SD}</line>{SD}{SD}</line_group>{SD}",
+                ]
             )
         ]
         kwic = query_parse_lines(params, "src", lines, attrs)
@@ -463,10 +488,17 @@ class TestQueryParseLines:
         params.context_limits["src"] = (limits, limits)
         attrs = {"src": {"p": ["word"], "s": ["sentence", "sentence_id"]}}
         lines = [
-            (
-                "5: <sentence_id s1>a1</sentence_id> "
-                f"<sentence_id s2>b1 {LEFT_DELIM} b2 {RIGHT_DELIM} b3</sentence_id> "
-                "<sentence_id s3>c1</sentence_id>"
+            TS.join(
+                [
+                    "5: ",
+                    f"{SD}<sentence_id s1>{SD}a1{SD}</sentence_id>{SD}",
+                    f"{SD}<sentence_id s2>{SD}b1",
+                    LEFT_DELIM,
+                    "b2",
+                    RIGHT_DELIM,
+                    f"b3{SD}</sentence_id>{SD}",
+                    f"{SD}<sentence_id s3>{SD}c1{SD}</sentence_id>{SD}",
+                ]
             )
         ]
         kwic = query_parse_lines(params, "src", lines, attrs)
@@ -484,6 +516,19 @@ class TestQueryParseLines:
         limits = (ContextLimit(1, "line"),)
         params.context_limits["src"] = (limits, limits)
         attrs = {"src": {"p": ["word"], "s": ["line"]}}
-        lines = [f"5: <line 1>a1</line> <line 2>b1 {LEFT_DELIM} b2 {RIGHT_DELIM} b3</line> <line 3>c1</line>"]
+        lines = [
+            TS.join(
+                [
+                    "5: ",
+                    f"{SD}<line 1>{SD}a1{SD}</line>{SD}",
+                    f"{SD}<line 2>{SD}b1",
+                    LEFT_DELIM,
+                    "b2",
+                    RIGHT_DELIM,
+                    f"b3{SD}</line>{SD}",
+                    f"{SD}<line 3>{SD}c1{SD}</line>{SD}",
+                ]
+            )
+        ]
         kwic = query_parse_lines(params, "src", lines, attrs)
         assert kwic[0]["tokens"] == [{"word": word, "attributes": {}} for word in ["b1", "b2", "b3"]]
