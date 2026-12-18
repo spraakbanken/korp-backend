@@ -113,6 +113,10 @@ Version 9 is a breaking rewrite of the backend and its HTTP API.
 ### Removed
 
 - Removed `/struct_values`; use `/attribute-values` with the `attributes` parameter.
+- Removed support for character-based contexts, such as `20 chars`, in `default_context`, `context`, `left_context`
+  and `right_context` of `/concordance` and `/concordance/sample`, and in `default_context` of
+  `/dependency-relations/sentences` and `/dependency-relations/time/sentences`, as CQP cuts such contexts in the
+  middle of words. They now return a 422 error.
 - Removed the `/` alias for `/info`.
 - Removed form-encoded POST requests. POST operations now accept strict `application/json` bodies.
 

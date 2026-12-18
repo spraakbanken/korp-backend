@@ -520,6 +520,9 @@ def split_context(value: str) -> tuple[str, ContextLimits]:
     is none, so the smallest part should then come first. If a part has a count of 0, CQP gets `0 words` and there are
     no limits. A value with a single part is returned as is, with no limits.
 
+    Character-based contexts, such as `20 chars`, are rejected in both single and combined values: CQP cuts them in
+    the middle of words and structure tags, so their KWIC rows cannot be parsed reliably.
+
     Args:
         value: Context value, such as `10 words` or `3 line/1 sentence`.
 
@@ -527,9 +530,11 @@ def split_context(value: str) -> tuple[str, ContextLimits]:
         A tuple of the context value for CQP and the other parts as limits.
 
     Raises:
-        ValueError: If a combined value has a part in characters.
+        ValueError: If a part is in characters.
     """
     parts = [part.strip() for part in value.split("/")]
+    if any(part.split()[-1].lower() in _CHARACTER_UNITS for part in parts if part):
+        raise ValueError(f"Character-based contexts are not supported: '{value}'")
     if len(parts) == 1:
         return value, ()
 
@@ -537,8 +542,6 @@ def split_context(value: str) -> tuple[str, ContextLimits]:
     limits: dict[str, ContextLimit] = {}
     for part in parts:
         count_str, unit = part.split()
-        if unit.lower() in _CHARACTER_UNITS:
-            raise ValueError(f"Character context cannot be combined with other contexts: '{value}'")
         count = int(count_str)
         if unit.lower() in _WORD_UNITS:
             unit = "words"
@@ -546,8 +549,7 @@ def split_context(value: str) -> tuple[str, ContextLimits]:
             limits[unit] = ContextLimit(count, unit)
 
     if any(limit.count == 0 for limit in limits.values()):
-        # Only after checking all parts, so that a part in characters is rejected even then. CQP gives no context for
-        # 0 words, but for 0 of a structure, it may give 20 words.
+        # CQP gives no context for 0 words, but for 0 of a structure, it may give 20 words
         return "0 words", ()
     # The part in words, or else the first part
     cqp_limit = limits.pop("words") if "words" in limits else limits.pop(next(iter(limits)))
