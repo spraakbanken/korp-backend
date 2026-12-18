@@ -11,6 +11,7 @@ from collections import defaultdict
 from collections.abc import AsyncGenerator, Iterable, Sequence
 from dataclasses import dataclass
 from functools import partial
+from logging import getLogger
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Self, TypeAlias, cast
 
@@ -32,6 +33,8 @@ from korp.memcached import MemcachedSyncClient
 
 if TYPE_CHECKING:
     import anyio.abc
+
+logger = getLogger(__name__)
 
 router = APIRouter(tags=["Concordance"])
 
@@ -60,8 +63,8 @@ Context is controlled by `default_context`, or per corpus with `context`, `left_
 several context parts with `/`, giving the context within all of them: for example, `3 line/1 sentence` gives three
 lines of context, but not beyond the sentence of the match. CQP retrieves the context of the part measured in words,
 such as `10 words`, or of the first part if there is none, and the other parts only trim it. Without a part in words,
-put the smallest part first, as it is the fastest; it must be a structure of the corpus, as otherwise CQP returns 25
-characters of context, as for a single value.
+put the smallest part first, as it is the fastest. If a corpus lacks the unit of the part that CQP retrieves, the next
+part whose unit the corpus has is retrieved instead, or `10 words` if there is none, also for a single value.
 
 When `free_order=true`, token order in the CQP query does not matter. Each occurrence of a matched query token is
 highlighted separately, and the row's `matches` list contains multiple match objects. Free-order searches require
@@ -556,6 +559,55 @@ def split_context(value: str) -> tuple[str, ContextLimits]:
     return f"{cqp_limit.count} {cqp_limit.unit}", tuple(limits.values())
 
 
+# The context for CQP for a corpus that lacks the units of all the parts of a context value
+_FALLBACK_CONTEXT = "10 words"
+
+
+def _is_context_unit(unit: str, corpus_attrs: dict[str, list[str]]) -> bool:
+    """Return whether CQP can use `unit` as a context unit for a corpus.
+
+    CQP accepts words and the structural and alignment attributes of the corpus. For any other unit, it silently gives
+    25 characters of context, which `query_parse_lines` cannot parse reliably.
+
+    An alignment attribute works only as the context for CQP: as a limit, it is ignored, because the rows do not show
+    the boundaries of the alignment beads. So `1 sentence/1 b` gives the context of `1 sentence`, and `1 b/1 sentence`
+    that of the alignment bead, trimmed to the sentence.
+
+    Args:
+        unit: The unit of a context value, such as `sentence` or `words`.
+        corpus_attrs: The attributes of the corpus by type, as returned by `CWB.read_attributes`.
+
+    Returns:
+        True if CQP can use `unit` as a context unit.
+    """
+    return unit.lower() in _WORD_UNITS or unit in corpus_attrs["s"] or unit in corpus_attrs["a"]
+
+
+def _available_context(
+    cqp_context: str, limits: ContextLimits, corpus_attrs: dict[str, list[str]]
+) -> tuple[str, ContextLimits]:
+    """Return the context for CQP and the limits of one side of the context, with a unit that the corpus has for CQP.
+
+    If the corpus lacks the unit of `cqp_context`, the first limit whose unit the corpus has becomes the context for
+    CQP instead, and it is removed from the limits. If there is none, the context for CQP is `_FALLBACK_CONTEXT`.
+
+    Args:
+        cqp_context: The context for CQP, such as `1 sentence`.
+        limits: The context limits of the side.
+        corpus_attrs: The attributes of the corpus by type, as returned by `CWB.read_attributes`.
+
+    Returns:
+        A tuple of the context for CQP and the limits, unchanged if `cqp_context` is empty or the corpus has its unit.
+    """
+    count_and_unit = cqp_context.split()
+    if not count_and_unit or _is_context_unit(count_and_unit[-1], corpus_attrs):
+        return cqp_context, limits
+    for i, limit in enumerate(limits):
+        if _is_context_unit(limit.unit, corpus_attrs):
+            return f"{limit.count} {limit.unit}", (*limits[:i], *limits[i + 1 :])
+    return _FALLBACK_CONTEXT, limits
+
+
 @dataclass
 class ConcordanceParameters:
     """Parameters for concordance routes, parsed and validated."""
@@ -613,6 +665,35 @@ class ConcordanceParameters:
             The names of the positional, structural and alignment attributes to show.
         """
         return self.attributes | self.context_limit_units(corpus)
+
+    def with_available_context(self, corpus: str, corpus_attrs: dict[str, list[str]]) -> Self | None:
+        """Return a copy whose context for `corpus` has units that the corpus has for CQP, if needed.
+
+        The context of each side is changed by `_available_context`. The copy is made instead of changing these
+        parameters, as they are shared by the queries of all the corpora.
+
+        Args:
+            corpus: Name of the corpus being queried.
+            corpus_attrs: The attributes of the (base) corpus by type, as returned by `CWB.read_attributes`.
+
+        Returns:
+            The copy, or `None` if `corpus` has no context value or the corpus has the units of the context for CQP on
+            both sides.
+        """
+        context = self.context[corpus]
+        if not context:
+            return None
+        sides = list(zip((context[0], context[-1]), self.context_limits[corpus], strict=True))
+        available = [_available_context(cqp_context, limits, corpus_attrs) for cqp_context, limits in sides]
+        if available == sides:
+            return None
+        (left_context, left_limits), (right_context, right_limits) = available
+        new_context = defaultdict(self.context.default_factory, self.context)
+        # A single value has the same limits on both sides, so the left context is also the right one
+        new_context[corpus] = (left_context,) if len(context) == 1 else (left_context, right_context)
+        new_limits = defaultdict(self.context_limits.default_factory, self.context_limits)
+        new_limits[corpus] = (left_limits, right_limits)
+        return dataclasses.replace(self, context=new_context, context_limits=new_limits)
 
 
 def _end_from_offset_limit(offset: int, limit: int) -> int:
@@ -2071,6 +2152,10 @@ def query_and_parse(
 ) -> tuple[list[dict], int]:
     """Perform a CQP query on a single corpus and return parsed results.
 
+    If rows are requested and the corpus has hits from `start` on but lacks the unit of the context for CQP, query it
+    again with a context that it has (see `ConcordanceParameters.with_available_context`). With caching, the second
+    query reads the hits from the cache. As the context comes from the request, this is logged only at the INFO level.
+
     Args:
         concordance_params: Parsed and validated concordance parameters.
         corpus: Corpus to query.
@@ -2087,9 +2172,9 @@ def query_and_parse(
             - A list of KWIC rows (empty if no_results is True).
             - The total number of hits for the query.
     """
-    lines, nr_hits, attrs = query_corpus(
-        concordance_params,
-        corpus,
+    query = partial(
+        query_corpus,
+        corpus=corpus,
         start=start,
         end=end,
         cwb=cwb,
@@ -2098,6 +2183,20 @@ def query_and_parse(
         use_cache=use_cache,
         abort_signal=abort_signal,
     )
+    lines, nr_hits, attrs = query(concordance_params)
+    # Only the rows have context, and CQP printed rows only if requested and if there are hits from `start` on
+    if start < nr_hits and not no_results:
+        base_corpus = corpus.split("|", 1)[0]
+        available_params = concordance_params.with_available_context(corpus, attrs[base_corpus])
+        if available_params is not None:
+            logger.info(
+                "Corpus %s lacks a context unit of %r for CQP, so using %r instead",
+                corpus,
+                concordance_params.context[corpus],
+                available_params.context[corpus],
+            )
+            concordance_params = available_params
+            lines, nr_hits, attrs = query(concordance_params)
     kwic = query_parse_lines(concordance_params, corpus, lines, attrs, abort_signal=abort_signal) if nr_hits else []
     return kwic, nr_hits
 
