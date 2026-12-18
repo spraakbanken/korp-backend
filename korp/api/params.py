@@ -133,8 +133,9 @@ DefaultContextParam: TypeAlias = Annotated[
             "context or `1 sentence` for structural context. Several context parts separated by `/` give the context "
             "within all of them, in any order: `3 line/1 sentence` gives three lines of context, but not beyond the "
             "sentence of the match. Without a part measured in words, such as `10 words`, put the smallest part "
-            "first, as it is the fastest; it must be a structure of the corpus, as otherwise CQP returns 25 characters "
-            "of context, as for a single value. Character-based contexts, such as `20 chars`, are not supported."
+            "first, as it is the fastest; if a corpus lacks the unit of that part, the next part whose unit the corpus "
+            "has is used instead, or `10 words` if there is none, also for a single value. Character-based contexts, "
+            "such as `20 chars`, are not supported."
         ),
         examples=["10 word", "1 sentence", "1 paragraph", "3 line/1 sentence"],
     ),
