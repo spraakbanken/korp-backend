@@ -786,7 +786,8 @@ class TestConcordanceKWIC:
     testcorpus8 has the positional attributes `word`, `lemma` and `pos`, and its sentences are in paragraphs and texts.
     Its texts have a title, and it has a `hi` structure with the attribute `rend` in sentence s2 ("A big dog barked .",
     corpus positions 4-8). Its sentences are aligned with those of testcorpus9 (which has `word` and `lemma`), except
-    for sentences s3 ("Unaligned words", positions 9-10) and s5 (positions 13-17).
+    for sentences s3 ("Unaligned words", positions 9-10) and s5 (positions 13-17). The values of sentence s6
+    (positions 18-22) and its text, and those of the sentence aligned with it, contain special characters.
     """
 
     @staticmethod
@@ -1004,3 +1005,62 @@ class TestConcordanceKWIC:
         row = data["kwic"][0]
         assert _row_words(row) == ["Old", "---:::", "and", ":::---", "delimiters"]
         assert row["matches"] == [{"start": 2, "end": 3, "position": 15}]
+
+    @staticmethod
+    def test_special_characters(concordance_testcorpus8: Callable[..., dict]) -> None:
+        """Test values with characters that the output of CQP has around the values by default.
+
+        The values contain spaces and `/` in positional attributes, also in the aligned corpus, `>` in a structural
+        attribute value shown in the tokens, `><` and `>:  ` in a `struct_attributes` value, and `<`, `>` and
+        `-->testcorpus9:`, which is like the start of an aligned line, in positional attributes.
+        """
+        data = concordance_testcorpus8(
+            '[word="and/or"]',
+            {
+                "corpora": "testcorpus8|testcorpus9",
+                "attributes": "lemma,pos,sentence_id",
+                "struct_attributes": "text_title,sentence_id",
+                "default_context": "1 sentence",
+            },
+        )
+        assert data["kwic"] == [
+            {
+                "corpus": "testcorpus8|testcorpus9",
+                "matches": [{"start": 1, "end": 2, "position": 19}],
+                "structs": {"text_title": "Special >< and >:  characters", "sentence_id": "s6>x"},
+                "tokens": [
+                    _kwic_token(
+                        "New York", {"lemma": "New York", "pos": "N N"}, {"open": [{"sentence": {"id": "s6>x"}}]}
+                    ),
+                    _kwic_token("and/or", {"lemma": "and/or", "pos": "C/C"}),
+                    _kwic_token("<b>", {"lemma": "x<y", "pos": "a>b"}),
+                    _kwic_token("-->testcorpus9:", {"lemma": "-->testcorpus9:", "pos": "X"}),
+                    _kwic_token(".", {"lemma": ".", "pos": "PUNCT"}, {"close": ["sentence"]}),
+                ],
+                "aligned": {
+                    "testcorpus9": [
+                        _kwic_token("New York", {"lemma": "New York"}, {"open": [{"sentence": {"id": "s6"}}]}),
+                        _kwic_token("och/eller", {"lemma": "och/eller"}),
+                        _kwic_token(".", {"lemma": "."}, {"close": ["sentence"]}),
+                    ]
+                },
+            }
+        ]
+
+    @staticmethod
+    @pytest.mark.parametrize("cqp", ['[word="dog"]', '[word="and/or"]', '[word="words"]'])
+    def test_multi_character_separators(
+        concordance_testcorpus8: Callable[..., dict], monkeypatch: pytest.MonkeyPatch, cqp: str
+    ) -> None:
+        """Test that the separators and delimiters in the output of CQP may be longer than one character."""
+        params = {
+            "corpora": "testcorpus8|testcorpus9",
+            "attributes": "lemma,pos,sentence_id,hi,hi_rend",
+            "struct_attributes": "text_title,sentence_id",
+            "default_context": "1 sentence",
+        }
+        expected = concordance_testcorpus8(cqp, params)["kwic"]
+        assert expected
+        for name in ["ATTRIBUTE_SEPARATOR", "TOKEN_SEPARATOR", "STRUCTURE_DELIMITER", "LEFT_DELIM", "RIGHT_DELIM"]:
+            monkeypatch.setattr(f"korp.cqp.{name}", f"#{name}#")
+        assert concordance_testcorpus8(cqp, params)["kwic"] == expected
