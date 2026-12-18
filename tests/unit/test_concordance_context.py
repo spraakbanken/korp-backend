@@ -20,7 +20,7 @@ class TestSplitContext:
     """Tests for `split_context`."""
 
     @staticmethod
-    @pytest.mark.parametrize("value", ["10 words", "1 sentence", "20 chars", ""])
+    @pytest.mark.parametrize("value", ["10 words", "1 sentence", ""])
     def test_single_part(value: str) -> None:
         """Test that a single context part is returned as is, with no limits."""
         assert split_context(value) == (value, ())
@@ -70,11 +70,19 @@ class TestSplitContext:
     @staticmethod
     # "0 words/10 chars": a count of 0 does not skip checking the other parts
     @pytest.mark.parametrize(
-        "value", ["10 chars/1 sentence", "1 sentence/10 characters", "5 words/10 Char", "0 words/10 chars"]
+        "value",
+        [
+            "20 chars",
+            "1 Character",
+            "10 chars/1 sentence",
+            "1 sentence/10 characters",
+            "5 words/10 Char",
+            "0 words/10 chars",
+        ],
     )
     def test_character_unit_rejected(value: str) -> None:
-        """Test that a character unit cannot be combined."""
-        with pytest.raises(ValueError, match="Character context cannot be combined"):
+        """Test that a context in characters is rejected."""
+        with pytest.raises(ValueError, match="Character-based contexts are not supported"):
             split_context(value)
 
 

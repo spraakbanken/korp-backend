@@ -603,16 +603,19 @@ class TestConcordanceContext:
     @pytest.mark.parametrize(
         "params",
         [
+            {"default_context": "20 chars"},
+            {"context": "testcorpus7:10 characters"},
+            {"left_context": "testcorpus7:1 char"},
             {"default_context": "10 chars/1 sentence"},
             {"context": "testcorpus7:1 sentence/10 characters"},
             {"right_context": "testcorpus7:5 words/10 char"},
         ],
     )
-    def test_combined_context_characters(concordance_testcorpus7: Callable[..., dict], params: dict) -> None:
-        """Test that character contexts cannot be combined."""
+    def test_character_context_rejected(concordance_testcorpus7: Callable[..., dict], params: dict) -> None:
+        """Test that contexts in characters are rejected, also in combined values."""
         data = concordance_testcorpus7('[word="p1s2w2"]', params, expected_status_code=422)
         assert data["code"] == "invalid_request"
-        assert "Character context cannot be combined" in data["detail"]
+        assert "Character-based contexts are not supported" in data["detail"]
 
     @staticmethod
     def test_sample_combined_context(concordance_sample_testcorpus7: Callable[..., dict]) -> None:
