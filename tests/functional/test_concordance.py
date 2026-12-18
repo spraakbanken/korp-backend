@@ -2,8 +2,10 @@
 
 import base64
 import json
+import logging
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager
 from http import HTTPStatus
 from typing import Any, TypeAlias
 
@@ -12,7 +14,8 @@ from fastapi.testclient import TestClient
 
 from korp.api.routers import concordance
 from korp.config import settings
-from tests.testutils import validate_ndjson_contract
+from korp.cwb import CWB
+from tests.testutils import get_response_json, validate_ndjson_contract
 
 
 @pytest.fixture
@@ -349,6 +352,16 @@ def _row_match(row: dict) -> tuple[int, int]:
     return match["start"], match["end"]
 
 
+# The words of testcorpus7 in corpus order
+TESTCORPUS7_WORDS = [
+    *(f"p1s1w{i}" for i in range(1, 5)),
+    *(f"p1s2w{i}" for i in range(1, 4)),
+    *(f"p1s3w{i}" for i in range(1, 5)),
+    *(f"p2s4w{i}" for i in range(1, 4)),
+    *(f"p2s5w{i}" for i in range(1, 5)),
+]
+
+
 class TestConcordanceContext:
     """Tests for the context parameters of `/concordance` and `/concordance/sample`.
 
@@ -629,6 +642,126 @@ class TestConcordanceContext:
         data = concordance_testcorpus7('[word="p1s2w2"]', params, expected_status_code=422)
         assert data["code"] == "invalid_request"
         assert "Character-based contexts are not supported" in data["detail"]
+
+    @staticmethod
+    @pytest.mark.parametrize(
+        ("params", "expected_words", "expected_match"),
+        [
+            # The fallback `10 words` reaches the start and the end of the corpus
+            ({"default_context": "1 nosuch"}, TESTCORPUS7_WORDS, (7, 8)),
+            ({"default_context": "1 lemma"}, TESTCORPUS7_WORDS, (7, 8)),
+            # The next part with a unit of the corpus is used for CQP, and the rest still limit the context
+            ({"default_context": "1 nosuch/1 sentence"}, ["p1s3w1", "p1s3w2", "p1s3w3", "p1s3w4"], (0, 1)),
+            ({"default_context": "1 nosuch/1 line/1 sentence"}, ["p1s3w1", "p1s3w2"], (0, 1)),
+            # Only the side with the missing unit changes
+            (
+                {"left_context": "testcorpus7:1 nosuch", "right_context": "testcorpus7:1 sentence"},
+                TESTCORPUS7_WORDS[:11],
+                (7, 8),
+            ),
+        ],
+    )
+    def test_missing_context_unit(
+        concordance_testcorpus7: Callable[..., dict],
+        caplog: pytest.LogCaptureFixture,
+        params: dict,
+        expected_words: list[str],
+        expected_match: tuple[int, int],
+    ) -> None:
+        """Test that a context unit that the corpus lacks is replaced, with an INFO message."""
+        caplog.set_level(logging.INFO, logger=concordance.__name__)
+        data = concordance_testcorpus7('[word="p1s3w1"]', params)
+        assert len(data["kwic"]) == 1
+        row = data["kwic"][0]
+        assert _row_words(row) == expected_words
+        assert _row_match(row) == expected_match
+        assert all(token["attributes"] == {} for token in row["tokens"])
+        assert [record.levelno for record in caplog.records if "lacks a context unit" in record.message] == [
+            logging.INFO
+        ]
+
+    @staticmethod
+    def test_missing_context_unit_per_corpus(
+        concordance_testcorpus: Callable[..., dict], caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Test that a context unit is replaced only for the corpus that lacks it."""
+        caplog.set_level(logging.INFO, logger=concordance.__name__)
+        data = concordance_testcorpus(
+            '[word="p1s3w1|dog"]', {"corpora": "testcorpus7,testcorpus8", "default_context": "1 line/1 sentence"}
+        )
+        assert [(row["corpus"], _row_words(row), _row_match(row)) for row in data["kwic"]] == [
+            ("testcorpus7", ["p1s3w1", "p1s3w2"], (0, 1)),
+            ("testcorpus8", ["A", "big", "dog", "barked", "."], (2, 3)),
+        ]
+        messages = [record.message for record in caplog.records if "lacks a context unit" in record.message]
+        assert len(messages) == 1
+        assert "testcorpus8" in messages[0]
+
+    @staticmethod
+    def test_missing_context_unit_cached(
+        cached_client_factory: Callable[..., AbstractContextManager[TestClient]],
+        corpora: list[str],  # ruff: ignore[unused-static-method-argument]
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Test that the query with a replaced context unit reads the hits from the cache."""
+        commands: list[list[str]] = []
+        run_cqp = CWB.run_cqp
+
+        def _run_cqp(self: CWB, command: list[str], *args: Any, **kwargs: Any) -> Iterator[str]:
+            commands.append(command)
+            return run_cqp(self, command, *args, **kwargs)
+
+        monkeypatch.setattr(CWB, "run_cqp", _run_cqp)
+        params = {"corpora": "testcorpus7", "cqp": '[word="p1s3w1"]', "default_context": "1 nosuch/1 sentence"}
+        with cached_client_factory() as client:
+            data = get_response_json(client, "/concordance", params=params)
+        assert _row_words(data["kwic"][0]) == ["p1s3w1", "p1s3w2", "p1s3w3", "p1s3w4"]
+        concordance_commands = [command for command in commands if any("set Context" in cmd for cmd in command)]
+        first, second = concordance_commands
+        assert "set Context 1 nosuch;" in first
+        assert not any(cmd.startswith("Last = concordance_data_") for cmd in first)
+        assert "set Context 1 sentence;" in second
+        assert any(cmd.startswith("Last = concordance_data_") for cmd in second)
+
+    @staticmethod
+    def test_missing_context_unit_no_rows(
+        concordance_testcorpus: Callable[..., dict], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Test that a corpus with no rows on the requested page is not queried again with a replaced context unit."""
+        commands: list[list[str]] = []
+        run_cqp = CWB.run_cqp
+
+        def _run_cqp(self: CWB, command: list[str], *args: Any, **kwargs: Any) -> Iterator[str]:
+            commands.append(command)
+            return run_cqp(self, command, *args, **kwargs)
+
+        monkeypatch.setattr(CWB, "run_cqp", _run_cqp)
+        # The only hit of testcorpus7 is before the page, which has the hit of testcorpus8
+        data = concordance_testcorpus(
+            '[word="p1s3w1|dog"]',
+            {"corpora": "testcorpus7,testcorpus8", "default_context": "1 nosuch", "offset": 1, "limit": 1},
+        )
+        assert [row["corpus"] for row in data["kwic"]] == ["testcorpus8"]
+        concordance_commands = [command for command in commands if any("set Context" in cmd for cmd in command)]
+        nr_queries = {
+            corpus: sum(f"{corpus};" in command for command in concordance_commands)
+            for corpus in ("TESTCORPUS7", "TESTCORPUS8")
+        }
+        assert nr_queries == {"TESTCORPUS7": 1, "TESTCORPUS8": 2}
+
+    @staticmethod
+    @pytest.mark.parametrize(
+        ("cqp", "expected_words"), [('[word="dog"]', ["A", "big", "dog", "barked", "."]), ('[word="words"]', ["words"])]
+    )
+    def test_alignment_context_unit(
+        concordance_testcorpus8: Callable[..., dict], cqp: str, expected_words: list[str]
+    ) -> None:
+        """Test an alignment attribute as the context unit, which is kept: its bead, or only a match outside the beads.
+
+        testcorpus8 is aligned with testcorpus9, except for sentence s3 ("Unaligned words").
+        """
+        data = concordance_testcorpus8(cqp, {"default_context": "1 testcorpus9"})
+        assert [_row_words(row) for row in data["kwic"]] == [expected_words]
 
     @staticmethod
     def test_sample_combined_context(concordance_sample_testcorpus7: Callable[..., dict]) -> None:

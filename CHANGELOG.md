@@ -115,6 +115,8 @@ Version 9 is a breaking rewrite of the backend and its HTTP API.
 - Fixed the aligned part of a concordance row that could not be parsed being added to the previous row, or making the
   search fail if there was none.
 - Fixed the corpus words `---:::` and `:::---` being left out of concordance rows and moving the match.
+- Fixed concordance rows getting 25 characters of context, with partial words at their edges, when the corpus lacks
+  the context unit. The next context part whose unit the corpus has is now used instead, or else `10 words`.
 
 ### Removed
 

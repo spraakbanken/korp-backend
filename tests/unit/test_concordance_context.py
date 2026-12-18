@@ -6,6 +6,7 @@ from korp.api.routers.concordance import (
     ConcordanceParameters,
     ContextLimit,
     _apply_context_limits,  # ruff: ignore[import-private-name]
+    _available_context,  # ruff: ignore[import-private-name]
     _LimitBoundaries,  # ruff: ignore[import-private-name]
     _remove_positional_attributes,  # ruff: ignore[import-private-name]
     query_parse_lines,
@@ -85,6 +86,89 @@ class TestSplitContext:
         """Test that a context in characters is rejected."""
         with pytest.raises(ValueError, match="Character-based contexts are not supported"):
             split_context(value)
+
+
+# The attributes of a corpus as returned by `CWB.read_attributes`
+CORPUS_ATTRS = {"p": ["word", "lemma"], "s": ["text", "sentence"], "a": ["tgt"]}
+
+
+class TestAvailableContext:
+    """Tests for `_available_context` and `ConcordanceParameters.with_available_context`."""
+
+    @staticmethod
+    @pytest.mark.parametrize(
+        ("cqp_context", "limits", "expected"),
+        [
+            # Units that the corpus has, and an empty context
+            ("1 sentence", (), ("1 sentence", ())),
+            ("10 Words", (), ("10 Words", ())),
+            ("1 tgt", (), ("1 tgt", ())),
+            ("", (), ("", ())),
+            ("1 text", (ContextLimit(1, "nosuch"),), ("1 text", (ContextLimit(1, "nosuch"),))),
+            # The first limit whose unit the corpus has replaces a missing unit
+            ("1 nosuch", (ContextLimit(1, "sentence"),), ("1 sentence", ())),
+            (
+                "1 nosuch",
+                (ContextLimit(2, "line"), ContextLimit(1, "sentence"), ContextLimit(1, "text")),
+                ("1 sentence", (ContextLimit(2, "line"), ContextLimit(1, "text"))),
+            ),
+            # Without one, the fallback context; a positional attribute is not a context unit
+            ("1 nosuch", (), ("10 words", ())),
+            ("1 lemma", (ContextLimit(1, "line"),), ("10 words", (ContextLimit(1, "line"),))),
+        ],
+    )
+    def test_available_context(cqp_context: str, limits: tuple[ContextLimit, ...], expected: tuple) -> None:
+        """Test replacing a context unit that the corpus lacks."""
+        assert _available_context(cqp_context, limits, CORPUS_ATTRS) == expected
+
+    @staticmethod
+    @pytest.mark.parametrize(
+        ("context", "limits", "expected_context", "expected_limits"),
+        [
+            # A single value for both sides
+            (
+                ("1 nosuch",),
+                ((ContextLimit(1, "sentence"),), (ContextLimit(1, "sentence"),)),
+                ("1 sentence",),
+                ((), ()),
+            ),
+            # Separate values for the left and right side
+            (
+                ("1 nosuch", "1 sentence"),
+                ((ContextLimit(1, "text"),), ()),
+                ("1 text", "1 sentence"),
+                ((), ()),
+            ),
+            (("2 words", "1 nosuch"), ((), ()), ("2 words", "10 words"), ((), ())),
+        ],
+    )
+    def test_with_available_context(
+        context: tuple[str, ...],
+        limits: tuple[tuple[ContextLimit, ...], tuple[ContextLimit, ...]],
+        expected_context: tuple[str, ...],
+        expected_limits: tuple,
+    ) -> None:
+        """Test that a copy of the parameters gets the replaced context only for the corpus."""
+        params = ConcordanceParameters(corpora=["src", "other"], cqp_query=["[]"])
+        params.context["src"] = params.context["other"] = context
+        params.context_limits["src"] = params.context_limits["other"] = limits
+        available = params.with_available_context("src", CORPUS_ATTRS)
+        assert available is not None
+        assert available.context["src"] == expected_context
+        assert available.context_limits["src"] == expected_limits
+        assert available.context["other"] == params.context["other"] == context
+        assert available.context_limits["other"] == params.context_limits["other"] == limits
+        assert params.context["src"] == context
+        assert params.context_limits["src"] == limits
+
+    @staticmethod
+    @pytest.mark.parametrize("context", [(), ("1 sentence",), ("1 tgt", "5 words")])
+    def test_with_available_context_unchanged(context: tuple[str, ...]) -> None:
+        """Test that no copy is returned if the corpus has the context units for CQP."""
+        params = ConcordanceParameters(corpora=["src"], cqp_query=["[]"])
+        params.context["src"] = context
+        params.context_limits["src"] = ((ContextLimit(1, "nosuch"),), ())
+        assert params.with_available_context("src", CORPUS_ATTRS) is None
 
 
 def _token(word: str, open_structs: tuple[str, ...] = (), close_structs: tuple[str, ...] = ()) -> dict:

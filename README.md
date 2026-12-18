@@ -623,8 +623,8 @@ correspond to a corpus ID in lowercase, followed by `.yaml`, e.g. `mycorpus.yaml
   structural elements that can be used as context in the displaying of the search results, ordered from smaller to
   bigger. A value can combine several context parts separated by `/`, giving the context within all of them: for
   example, `3 line/1 sentence` gives three lines of context, but not beyond the sentence of the match. Without a part
-  measured in words, such as `10 words`, put the smallest part first, as it is the fastest; it must be a structure of
-  the corpus, as otherwise CQP returns 25 characters of context. Example:
+  measured in words, such as `10 words`, put the smallest part first, as it is the fastest; if a corpus lacks the unit
+  of that part, the next part whose unit the corpus has is used instead, or `10 words` if there is none. Example:
 
   ```yaml
   context:
