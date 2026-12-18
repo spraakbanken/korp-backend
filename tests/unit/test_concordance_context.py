@@ -327,6 +327,23 @@ class TestQueryParseLines:
         assert kwic[0]["aligned"] == {"tgt": [{"word": word, "attributes": {}} for word in ["x1", "x2", "y1"]]}
 
     @staticmethod
+    @pytest.mark.parametrize(
+        ("corpus", "expected_aligned"),
+        [("src", None), ("src|tgt", {"tgt": [{"word": word, "attributes": {}} for word in ["x1", "x2"]]})],
+    )
+    def test_aligned_corpus_not_paired(corpus: str, expected_aligned: dict | None) -> None:
+        """Test skipping the lines of an aligned corpus not paired in `corpus` and ignoring a limit with it as unit."""
+        params = ConcordanceParameters(corpora=[corpus], cqp_query=["[]"])
+        limits = (ContextLimit(1, "other"),)
+        params.context_limits[corpus] = (limits, limits)
+        attrs = {name: {"p": ["word"], "s": []} for name in corpus.split("|")}
+        lines = ["5: a1 ---::: b1 :::--- c1", "-->tgt: x1 x2", "-->other: y1 y2"]
+        kwic = query_parse_lines(params, corpus, lines, attrs)
+        assert len(kwic) == 1
+        assert kwic[0]["tokens"] == [{"word": word, "attributes": {}} for word in ["a1", "b1", "c1"]]
+        assert kwic[0].get("aligned") == expected_aligned
+
+    @staticmethod
     def test_structure_name_with_underscore() -> None:
         """Test a limit structure whose name contains an underscore and starts with the name of a shown structure."""
         params = ConcordanceParameters(corpora=["src"], cqp_query=["[]"], attributes={"word", "line"})

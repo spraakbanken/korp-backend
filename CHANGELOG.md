@@ -109,6 +109,9 @@ Version 9 is a breaking rewrite of the backend and its HTTP API.
 - Fixed a registry file that Corpus Workbench cannot parse making every CQP request fail.
 - Fixed `/info` failing with the `plugins.auth` and `plugins.auth_jwt` authorization plugins when the registry contains
   a corpus whose data Corpus Workbench cannot read. Such corpora are now listed as protected.
+- Fixed `/concordance`, `/concordance/sample`, `/dependency-relations/sentences` and
+  `/dependency-relations/time/sentences` failing when `attributes` names a corpus aligned with a queried corpus
+  without the request pairing them as `BASE|ALIGNED`. Its aligned rows are now left out.
 
 ### Removed
 
