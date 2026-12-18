@@ -98,6 +98,11 @@ Version 9 is a breaking rewrite of the backend and its HTTP API.
 - Cache refresh moved from `GET|POST /cache` to `POST /admin/cache/refresh` and now reports whether server-side caching
   is enabled.
 - `/concordance` returns `hits_by_corpus` in the order of `corpus_order`.
+- Dropped support for Corpus Workbench versions older than 3.4.25, as concordance searches use the CQP options
+  `AttributeSeparator`, `TokenSeparator` and `StructureDelimiter`.
+- Attribute values may not contain the control characters STX, ETX, GS, RS and US (U+0002, U+0003 and U+001D–U+001F),
+  as concordance searches use them as separators in the output of CQP; concordance rows with them may be left out or
+  parsed incorrectly. `cwb-encode -C` replaces such characters with `?`.
 
 ### Fixed
 
@@ -117,6 +122,7 @@ Version 9 is a breaking rewrite of the backend and its HTTP API.
 - Fixed the corpus words `---:::` and `:::---` being left out of concordance rows and moving the match.
 - Fixed concordance rows getting 25 characters of context, with partial words at their edges, when the corpus lacks
   the context unit. The next context part whose unit the corpus has is now used instead, or else `10 words`.
+- Fixed concordance rows being left out or parsed incorrectly when attribute values contain spaces, `/`, `<` or `>`.
 
 ### Removed
 
