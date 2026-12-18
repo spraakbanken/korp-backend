@@ -114,6 +114,7 @@ Version 9 is a breaking rewrite of the backend and its HTTP API.
   without the request pairing them as `BASE|ALIGNED`. Its aligned rows are now left out.
 - Fixed the aligned part of a concordance row that could not be parsed being added to the previous row, or making the
   search fail if there was none.
+- Fixed the corpus words `---:::` and `:::---` being left out of concordance rows and moving the match.
 
 ### Removed
 

@@ -12,8 +12,10 @@ from korp import utils
 
 # Special symbols used when parsing CQP results; should not appear in corpus data
 END_OF_LINE = "-::-EOL-::-"
-LEFT_DELIM = "---:::"
-RIGHT_DELIM = ":::---"
+# The delimiters of the match in KWIC rows: the control characters STX (start of text) and ETX (end of text), which
+# cannot occur in corpora encoded with `cwb-encode -C` and which Sparv removes from the source text by default
+LEFT_DELIM = "\x02"
+RIGHT_DELIM = "\x03"
 
 UNDEF_VALUE = "__UNDEF__"
 

@@ -653,7 +653,7 @@ class TestConcordanceKWIC:
     testcorpus8 has the positional attributes `word`, `lemma` and `pos`, and its sentences are in paragraphs and texts.
     Its texts have a title, and it has a `hi` structure with the attribute `rend` in sentence s2 ("A big dog barked .",
     corpus positions 4-8). Its sentences are aligned with those of testcorpus9 (which has `word` and `lemma`), except
-    for sentence s3 ("Unaligned words", positions 9-10).
+    for sentences s3 ("Unaligned words", positions 9-10) and s5 (positions 13-17).
     """
 
     @staticmethod
@@ -859,3 +859,15 @@ class TestConcordanceKWIC:
         row = data["kwic"][0]
         assert _row_words(row) == ["A", "big", "dog", "barked", "."]
         assert row["matches"] == [{"start": 1, "end": 2, "position": 5}, {"start": 2, "end": 3, "position": 6}]
+
+    @staticmethod
+    def test_old_match_delimiters(concordance_testcorpus8: Callable[..., dict]) -> None:
+        """Test words that were earlier used as the match delimiters in the output of CQP.
+
+        Such a word disappeared from the row and moved the match if only `word` was shown.
+        """
+        data = concordance_testcorpus8('[word="and"]', {"default_context": "1 sentence"})
+        assert len(data["kwic"]) == 1
+        row = data["kwic"][0]
+        assert _row_words(row) == ["Old", "---:::", "and", ":::---", "delimiters"]
+        assert row["matches"] == [{"start": 2, "end": 3, "position": 15}]
