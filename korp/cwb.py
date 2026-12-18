@@ -50,6 +50,9 @@ class CWB:
     # them is a syntax error
     _CQP_KEYWORDS = frozenset({"mu", "null", "tab"})
 
+    # The first line of the output of CQP in child mode, with its version
+    _CQP_VERSION_LINE = re.compile(r"CQP version (\d+)\.(\d+)\.(\d+)")
+
     def __init__(self, executable: Path, scan_executable: Path, registry: Path, locale: str, encoding: str) -> None:
         """Initialize CWB interface.
 
@@ -233,6 +236,19 @@ class CWB:
                 raise cqp.MissingQueryAttributeError(missing_attribute)
 
         yield from self._iter_lines(reply)
+
+    def get_cqp_version(self) -> tuple[int, ...] | None:
+        """Return the version of CQP, as reported by CQP in child mode.
+
+        An error that CQP reports raises `CQPError` (see `run_cqp`), and a CQP executable that cannot be run raises
+        `OSError`.
+
+        Returns:
+            The major, minor and patch version as integers, such as `(3, 5, 1)`, or `None` if CQP does not report its
+            version in the expected form.
+        """
+        match = self._CQP_VERSION_LINE.match(next(self.run_cqp("exit;"), ""))
+        return tuple(int(part) for part in match.groups()) if match else None
 
     def find_undefined_corpora(self, corpora: Iterable[str], select_in_cqp: bool = True) -> list[str]:
         """Return the corpora that are undefined, that is, that cannot be used in CQP.
