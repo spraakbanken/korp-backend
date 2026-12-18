@@ -112,6 +112,8 @@ Version 9 is a breaking rewrite of the backend and its HTTP API.
 - Fixed `/concordance`, `/concordance/sample`, `/dependency-relations/sentences` and
   `/dependency-relations/time/sentences` failing when `attributes` names a corpus aligned with a queried corpus
   without the request pairing them as `BASE|ALIGNED`. Its aligned rows are now left out.
+- Fixed the aligned part of a concordance row that could not be parsed being added to the previous row, or making the
+  search fail if there was none.
 
 ### Removed
 

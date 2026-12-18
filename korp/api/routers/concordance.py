@@ -1976,6 +1976,8 @@ def query_parse_lines(
 
     last_line_span: tuple[int, int] | tuple[()] = ()
     kwic: list[dict] = []
+    # Whether to skip the aligned lines that follow, because their row was skipped
+    skip_aligned = True
 
     for raw_line in lines:
         if abort_signal and abort_signal.is_set():
@@ -1983,6 +1985,11 @@ def query_parse_lines(
 
         # Parse header to get aligned corpus info and position
         aligned, position, line = _parse_line_header(raw_line)
+        if not aligned:
+            # Until the row is added
+            skip_aligned = True
+        elif skip_aligned:
+            continue
 
         # Skip the lines of an aligned corpus not paired with the base corpus in `corpus` (as in `BASE|ALIGNED`):
         # `attrs` has no attributes for it, and it may not be authorized. CQP prints such lines when the corpus is in
@@ -2046,6 +2053,7 @@ def query_parse_lines(
             last_line_span = line_span
         else:
             kwic.append(kwic_row)
+        skip_aligned = False
 
     return kwic
 
