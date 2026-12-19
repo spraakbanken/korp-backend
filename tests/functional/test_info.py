@@ -359,6 +359,22 @@ class TestCorpusInfo:
                 ],
                 [],
             ),
+            (
+                "testcorpus8",
+                ["word", "lemma", "pos"],
+                [
+                    "text",
+                    "text_id",
+                    "text_title",
+                    "paragraph",
+                    "paragraph_id",
+                    "sentence",
+                    "sentence_id",
+                    "hi",
+                    "hi_rend",
+                ],
+                ["testcorpus9"],
+            ),
         ],
     )
     @staticmethod

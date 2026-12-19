@@ -5,12 +5,14 @@ corpus data is created in the tests themselves.
 """
 
 import pathlib
+import subprocess
 from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import ClassVar
 
 import pytest
 
+from korp.config import settings
 from tests.corpusutils import CWBEncoder
 
 
@@ -325,3 +327,61 @@ struct_attributes:
         self._assert_get_attrs_result(
             header + self.vrt_content, attrsfile, result_pos, result_struct, corpus_file, encoder
         )
+
+
+class TestEncodeCorpus:
+    """Tests for CWBEncoder.encode_corpus."""
+
+    @staticmethod
+    def test_reencode_removes_earlier_data(
+        corpus_file: Callable[[str, str], Path], corpus_test_data_root: Path, encoder: CWBEncoder
+    ) -> None:
+        """Test that encoding a corpus again removes its earlier data, so that no stale files are left."""
+        corpus_id = "reencoded"
+        data_dir = corpus_test_data_root / "data" / corpus_id
+        vrt_file = corpus_file(
+            f"{corpus_id}.vrt", "<!-- #vrt positional-attributes: word lemma -->\n<text>\nA\ta\n</text>\n"
+        )
+        encoder.encode_corpus(corpus_id, vrt_file, vrt_file.parent)
+        assert (data_dir / "lemma.lexicon").is_file()
+        vrt_file.write_text("<!-- #vrt positional-attributes: word -->\n<text>\nB\n</text>\n", encoding="utf-8")
+        encoder.encode_corpus(corpus_id, vrt_file, vrt_file.parent)
+        assert (data_dir / "word.lexicon").read_bytes() == b"B\0"
+        assert not (data_dir / "lemma.lexicon").exists()
+
+    @staticmethod
+    def test_encode_alignment(
+        corpus_file: Callable[[str, str], Path], corpus_test_data_root: Path, encoder: CWBEncoder
+    ) -> None:
+        """Test that `encode_corpora` encodes an alignment that CQP can use, after both corpora.
+
+        The source corpus is encoded first if the files are processed in the order of their names.
+        """
+        header = "<!-- #vrt positional-attributes: word -->\n"
+        corpus_file("alignsrc.vrt", f"{header}<sentence>\na1\na2\n</sentence>\n<sentence>\nb1\nb2\n</sentence>\n")
+        corpus_file("aligntgt.vrt", f"{header}<sentence>\nx1\n</sentence>\n<sentence>\ny1\ny2\n</sentence>\n")
+        align_file = corpus_file(
+            "alignsrc.align", "ALIGNSRC\tsentence\tALIGNTGT\tsentence\n0\t1\t0\t0\t1:1\t1\n2\t3\t1\t2\t1:1\t1\n"
+        )
+        encoder.encode_corpora(align_file.parent)
+        registry_dir = corpus_test_data_root / "registry"
+        assert (registry_dir / "alignsrc").read_text(encoding="utf-8").count("ALIGNED aligntgt\n") == 1
+        cqp = str(settings.CQP_EXECUTABLE or "cqp")
+        output = subprocess.run(
+            [cqp, "-c", "-r", str(registry_dir)],
+            input='ALIGNSRC; A = [word="a1|b1"]; show +aligntgt; cat A;\n',
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        assert [line for line in output.splitlines() if line.startswith("-->")] == [
+            "-->aligntgt: x1",
+            "-->aligntgt: y1 y2",
+        ]
+
+    @staticmethod
+    def test_encode_alignment_other_source(corpus_file: Callable[[str, str], Path], encoder: CWBEncoder) -> None:
+        """Test that an alignment file whose header has another source corpus is refused."""
+        align_file = corpus_file("source.align", "OTHER\tsentence\tTARGET\tsentence\n0\t1\t0\t1\t1:1\t1\n")
+        with pytest.raises(ValueError, match="is OTHER, not source"):
+            encoder.encode_alignment("source", align_file)

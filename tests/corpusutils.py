@@ -107,10 +107,17 @@ class CWBEncoder:
     # Default name (prefix) for the rest of the positional attributes (beginning from the 9th attribute)
     _default_pos_attr_name = "attr"
 
-    def __init__(self, corpus_root: Path, cwb_encode: str | None = None, cwb_makeall: str | None = None) -> None:
-        """Initialize with paths for corpus root, cwb-encode, cwb-makeall."""
+    def __init__(
+        self,
+        corpus_root: Path,
+        cwb_encode: str | None = None,
+        cwb_makeall: str | None = None,
+        cwb_align_encode: str | None = None,
+    ) -> None:
+        """Initialize with paths for corpus root, cwb-encode, cwb-makeall, cwb-align-encode."""
         self._cwb_encode = cwb_encode or "cwb-encode"
         self._cwb_makeall = cwb_makeall or "cwb-makeall"
+        self._cwb_align_encode = cwb_align_encode or "cwb-align-encode"
         corpus_root = corpus_root.expanduser().resolve()
         self._corpus_root = corpus_root
         self._datarootdir = corpus_root / "data"
@@ -121,12 +128,19 @@ class CWBEncoder:
         self._tmpdir.mkdir(parents=True, exist_ok=True)
 
     def encode_corpora(self, corpus_src_dir: Path) -> list[str]:
-        """Encode VRT and XML data in corpus_src_dir, base name as corpus id.
+        """Encode VRT and XML data in `corpus_src_dir`, base name as corpus id.
+
+        If `corpus_src_dir` contains an alignment file `corpus.align` for a corpus `corpus` that is encoded (not copied
+        from the cache), also encode the alignment after all the corpora (see `encode_alignment`).
+
+        Args:
+            corpus_src_dir: The directory of the corpus source files.
 
         Returns:
             List of corpus ids.
         """
         corpus_ids = []
+        encoded_corpus_ids = []
         cache_dir, _cached_corpora = self._init_cwb_cache(corpus_src_dir)
         vrt_files = list(corpus_src_dir.glob("*.vrt"))
         # Convert XML files to VRT and encode the VRT files
@@ -142,9 +156,15 @@ class CWBEncoder:
             corpus_id = vrt_file.stem
             if self._cached_corpus_is_outdated(cache_dir, corpus_id, vrt_file):
                 self.encode_corpus(corpus_id, vrt_file, corpus_src_dir)
-                if cache_dir is not None:
-                    self._copy_corpus(self._corpus_root, cache_dir, corpus_id)
+                encoded_corpus_ids.append(corpus_id)
             corpus_ids.append(corpus_id)
+        # Encoding an alignment needs both corpora, so alignments are encoded only after all corpora
+        for corpus_id in encoded_corpus_ids:
+            align_file = corpus_src_dir / f"{corpus_id}.align"
+            if align_file.is_file():
+                self.encode_alignment(corpus_id, align_file)
+            if cache_dir is not None:
+                self._copy_corpus(self._corpus_root, cache_dir, corpus_id)
         return corpus_ids
 
     def _init_cwb_cache(self, corpus_src_dir: Path) -> tuple[Path | None, set[str]]:
@@ -207,7 +227,7 @@ class CWBEncoder:
         """Test if CWB data for `corpus_id` in `cache_dir` is older than source.
 
         Consider cached data outdated if its data directory or registry file is missing, or if the registry is older
-        than the corpus source file, its info file or its attributes YAML file.
+        than the corpus source file, its info file, its attributes YAML file or its alignment file.
 
         Args:
             cache_dir: The directory where the cached corpus data is located.
@@ -224,7 +244,12 @@ class CWBEncoder:
             return True
         cached_mtime = cached_regfile.stat().st_mtime
         src_file_noext = src_file.with_suffix("")
-        related_files = [src_file, src_file_noext.with_suffix(".info"), src_file_noext.with_suffix(".attrs.yaml")]
+        related_files = [
+            src_file,
+            src_file_noext.with_suffix(".info"),
+            src_file_noext.with_suffix(".attrs.yaml"),
+            src_file_noext.with_suffix(".align"),
+        ]
         return any(f.exists() and cached_mtime < f.stat().st_mtime for f in related_files)
 
     def encode_corpus(self, corpus_id: str, vrt_file: Path, corpus_src_dir: Path) -> None:
@@ -237,7 +262,10 @@ class CWBEncoder:
         """Run cwb-encode for `vrt_file` for `corpus_id`."""
         attrs = self._get_attrs(vrt_file, corpus_src_dir)
         data_dir = self._datarootdir / corpus_id
-        data_dir.mkdir(exist_ok=True, parents=True)
+        # Remove any earlier data, such as an outdated corpus copied from the cache, as cwb-makeall would keep its
+        # indexes
+        shutil.rmtree(data_dir, ignore_errors=True)
+        data_dir.mkdir(parents=True)
         subprocess.run(
             [
                 self._cwb_encode,
@@ -499,6 +527,34 @@ class CWBEncoder:
                 lines_str.append(line)
         lines_str[0:0] = [f"<!-- #vrt positional-attributes: {pos_attrs_s} -->\n"]
         return "".join(lines_str)
+
+    def encode_alignment(self, corpus_id: str, align_file: Path) -> None:
+        """Encode the alignment of corpus `corpus_id` to another corpus from `align_file`.
+
+        `align_file` is in the output format of `cwb-align`: a header line `SOURCE s TARGET s`, where `SOURCE` is
+        `corpus_id`, `TARGET` is the id of the aligned corpus and `s` is the structural attribute of the alignment,
+        followed by a line `start end start end type score` for each alignment bead. `start` and `end` are the corpus
+        positions of the first and last token of the bead in the source and in the aligned corpus. Both corpora must
+        already be encoded.
+
+        Add an alignment attribute named after the aligned corpus to the registry file of `corpus_id`, as
+        `cwb-align-encode` requires it to be declared, and encode the alignment into the data directory of `corpus_id`.
+
+        Args:
+            corpus_id: The id of the source corpus of the alignment.
+            align_file: The alignment file.
+
+        Raises:
+            ValueError: If the source corpus in the header of `align_file` is not `corpus_id`.
+        """
+        with align_file.open("r", encoding="utf-8") as alignf:
+            source_id, _, target_id, _ = alignf.readline().split()
+        if source_id.lower() != corpus_id:
+            raise ValueError(f"The source corpus of {align_file} is {source_id}, not {corpus_id}")
+        regfile = self._registrydir / corpus_id
+        with regfile.open("a", encoding="utf-8") as regf:
+            regf.write(f"ALIGNED {target_id.lower()}\n")
+        subprocess.run([self._cwb_align_encode, "-r", self._registrydir, "-D", align_file], check=True)
 
     def cwb_makeall(self, corpus_id: str) -> None:
         """Run cwb-makeall for corpus `corpus_id`."""

@@ -1,0 +1,51 @@
+<!-- #vrt positional-attributes: word lemma -->
+<!-- #vrt structural-attributes: text:0+id paragraph:0+id sentence:0+id line:0+n -->
+<!-- Lines cross sentences but not paragraphs. Words are pXsYwZ for word Z in sentence Y in paragraph X. -->
+<text id="t1">
+<paragraph id="p1">
+<sentence id="s1">
+<line n="1">
+p1s1w1	w1
+p1s1w2	w2
+p1s1w3	w3
+</line>
+<line n="2">
+p1s1w4	w4
+</sentence>
+<sentence id="s2">
+p1s2w1	w1
+p1s2w2	w2
+</line>
+<line n="3">
+p1s2w3	w3
+</sentence>
+<sentence id="s3">
+p1s3w1	w1
+p1s3w2	w2
+</line>
+<line n="4">
+p1s3w3	w3
+p1s3w4	w4
+</line>
+</sentence>
+</paragraph>
+<paragraph id="p2">
+<sentence id="s4">
+<line n="5">
+p2s4w1	w1
+p2s4w2	w2
+</line>
+<line n="6">
+p2s4w3	w3
+</sentence>
+<sentence id="s5">
+p2s5w1	w1
+p2s5w2	w2
+</line>
+<line n="7">
+p2s5w3	w3
+p2s5w4	w4
+</line>
+</sentence>
+</paragraph>
+</text>

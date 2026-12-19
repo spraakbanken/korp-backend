@@ -30,6 +30,10 @@ Version 9 is a breaking rewrite of the backend and its HTTP API.
 - Added `ALLOW_CACHE_BYPASS` (default `false`) to control whether requests can bypass server caching with `cache=false`.
 - Added `sort_corpora` to `/concordance` and `CONCORDANCE_SORT_CORPORA_DEFAULT` (default `true`), so that concordances
   can follow the order of the corpora in the request instead of their sorted order.
+- Added combined context values such as `3 line/1 sentence`, whose context parts separated by `/` give the context
+  within all of them, to `default_context`, `context`, `left_context` and `right_context` of `/concordance` and
+  `/concordance/sample`, and to `default_context` of `/dependency-relations/sentences` and
+  `/dependency-relations/time/sentences`.
 
 ### Changed
 
@@ -94,6 +98,11 @@ Version 9 is a breaking rewrite of the backend and its HTTP API.
 - Cache refresh moved from `GET|POST /cache` to `POST /admin/cache/refresh` and now reports whether server-side caching
   is enabled.
 - `/concordance` returns `hits_by_corpus` in the order of `corpus_order`.
+- Dropped support for Corpus Workbench versions older than 3.4.25, as concordance searches use the CQP options
+  `AttributeSeparator`, `TokenSeparator` and `StructureDelimiter`. The backend does not start with an older CQP.
+- Attribute values may not contain the control characters STX, ETX, GS, RS and US (U+0002, U+0003 and U+001D–U+001F),
+  as concordance searches use them as separators in the output of CQP; concordance rows with them may be left out or
+  parsed incorrectly. `cwb-encode -C` replaces such characters with `?`.
 
 ### Fixed
 
@@ -105,10 +114,23 @@ Version 9 is a breaking rewrite of the backend and its HTTP API.
 - Fixed a registry file that Corpus Workbench cannot parse making every CQP request fail.
 - Fixed `/info` failing with the `plugins.auth` and `plugins.auth_jwt` authorization plugins when the registry contains
   a corpus whose data Corpus Workbench cannot read. Such corpora are now listed as protected.
+- Fixed `/concordance`, `/concordance/sample`, `/dependency-relations/sentences` and
+  `/dependency-relations/time/sentences` failing when `attributes` names a corpus aligned with a queried corpus
+  without the request pairing them as `BASE|ALIGNED`. Its aligned rows are now left out.
+- Fixed the aligned part of a concordance row that could not be parsed being added to the previous row, or making the
+  search fail if there was none.
+- Fixed the corpus words `---:::` and `:::---` being left out of concordance rows and moving the match.
+- Fixed concordance rows getting 25 characters of context, with partial words at their edges, when the corpus lacks
+  the context unit. The next context part whose unit the corpus has is now used instead, or else `10 words`.
+- Fixed concordance rows being left out or parsed incorrectly when attribute values contain spaces, `/`, `<` or `>`.
 
 ### Removed
 
 - Removed `/struct_values`; use `/attribute-values` with the `attributes` parameter.
+- Removed support for character-based contexts, such as `20 chars`, in `default_context`, `context`, `left_context`
+  and `right_context` of `/concordance` and `/concordance/sample`, and in `default_context` of
+  `/dependency-relations/sentences` and `/dependency-relations/time/sentences`, as CQP cuts such contexts in the
+  middle of words. They now return a 422 error.
 - Removed the `/` alias for `/info`.
 - Removed form-encoded POST requests. POST operations now accept strict `application/json` bodies.
 

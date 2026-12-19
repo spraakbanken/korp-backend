@@ -1,0 +1,54 @@
+<!-- #vrt positional-attributes: word lemma pos -->
+<!-- #vrt structural-attributes: text:0+id+title paragraph:0+id sentence:0+id hi:0+rend -->
+<!-- Aligned with testcorpus9 by sentences in testcorpus8.align, except for sentences s3 and s5. -->
+<text id="t1" title="First text">
+<paragraph id="p1">
+<sentence id="s1">
+The	the	DT
+cat	cat	NN
+sat	sit	VB
+.	.	PUNCT
+</sentence>
+<sentence id="s2">
+A	a	DT
+<hi rend="bold">
+big	big	JJ
+dog	dog	NN
+</hi>
+barked	bark	VB
+.	.	PUNCT
+</sentence>
+</paragraph>
+<paragraph id="p2">
+<sentence id="s3">
+Unaligned	unaligned	JJ
+words	word	NNS
+</sentence>
+</paragraph>
+</text>
+<text id="t2" title="Second text">
+<paragraph id="p3">
+<sentence id="s4">
+Birds	bird	NNS
+sing	sing	VB
+</sentence>
+<sentence id="s5">
+Old	old	JJ
+---:::	---:::	SYM
+and	and	CC
+:::---	:::---	SYM
+delimiters	delimiter	NNS
+</sentence>
+</paragraph>
+</text>
+<text id="t3" title="Special &gt;&lt; and &gt;:  characters">
+<paragraph id="p4">
+<sentence id="s6&gt;x">
+New York	New York	N N
+and/or	and/or	C/C
+&lt;b&gt;	x&lt;y	a&gt;b
+-->testcorpus9:	-->testcorpus9:	X
+.	.	PUNCT
+</sentence>
+</paragraph>
+</text>

@@ -43,7 +43,7 @@ To see what has changed in recent versions, see the [CHANGELOG](CHANGELOG.md).
 To use the basic features of the Korp backend you need the following:
 
 - [Python 3.11+](https://python.org/)
-- [Corpus Workbench](https://cwb.sourceforge.io/) (CWB) 3.4.12 or newer
+- [Corpus Workbench](https://cwb.sourceforge.io/) (CWB) 3.4.25 or newer
 
 To use database-backed features such as dependency relations, lexeme counts, and time-based statistics, you also need:
 
@@ -267,7 +267,9 @@ generated OpenAPI 3.1 document at `/openapi.json` is the authoritative machine-r
 Korp works as a layer on top of Corpus Workbench for most corpus search functionality. See the [CWB corpus encoding
 tutorial](http://cwb.sourceforge.net/files/CWB_Encoding_Tutorial.pdf) for information regarding encoding corpora. Note
 that Korp requires your corpora to be encoded in UTF-8. Values of structural CWB attributes may not contain tab
-characters. Once CWB is aware of your corpora they will be accessible through the Korp API.
+characters. Attribute values may not contain the control characters STX, ETX, GS, RS and US (U+0002, U+0003 and
+U+001D–U+001F), which Korp uses for reading concordance lines from CQP; `cwb-encode -C` replaces control characters
+with `?`. Once CWB is aware of your corpora they will be accessible through the Korp API.
 
 ### Adding additional info about the corpus
 
@@ -621,7 +623,10 @@ correspond to a corpus ID in lowercase, followed by `.yaml`, e.g. `mycorpus.yaml
 
 - **context**: Use this to override **default_context** (set in the global or mode config). **context** is a list of
   structural elements that can be used as context in the displaying of the search results, ordered from smaller to
-  bigger. Example:
+  bigger. A value can combine several context parts separated by `/`, giving the context within all of them: for
+  example, `3 line/1 sentence` gives three lines of context, but not beyond the sentence of the match. Without a part
+  measured in words, such as `10 words`, put the smallest part first, as it is the fastest; if a corpus lacks the unit
+  of that part, the next part whose unit the corpus has is used instead, or `10 words` if there is none. Example:
 
   ```yaml
   context:

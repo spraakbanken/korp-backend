@@ -12,8 +12,29 @@ from korp import utils
 
 # Special symbols used when parsing CQP results; should not appear in corpus data
 END_OF_LINE = "-::-EOL-::-"
-LEFT_DELIM = "---:::"
-RIGHT_DELIM = ":::---"
+# The delimiters of the match in KWIC rows: the control characters STX (start of text) and ETX (end of text), which
+# cannot occur in corpora encoded with `cwb-encode -C` and which Sparv removes from the source text by default
+LEFT_DELIM = "\x02"
+RIGHT_DELIM = "\x03"
+
+# The separators in KWIC rows, set with the CQP options `AttributeSeparator` (CWB 3.4.18), `TokenSeparator` (3.4.24)
+# and `StructureDelimiter` (3.4.25): the ASCII information separators US (unit separator), RS (record separator) and
+# GS (group separator). Like the match delimiters, they cannot occur in corpora encoded with `cwb-encode -C`, and Sparv
+# removes them by default. (TAB would not do, as `cwb-encode` keeps it in structural attribute values.)
+#
+# The separators and the match delimiters may be longer than one character, but they must meet these constraints:
+# - They are all distinct, and none of them contains another.
+# - They contain no spaces, `<`, `>` or `:`, which occur in the output of CQP around them, and no CR or LF.
+# - They contain no `'`, which would end the quoted value in the CQP command `set`, and no backslash, which CQP treats
+#   as an escape character.
+#
+# `str.splitlines` splits on RS and GS (and FS), so it must not be used on the output.
+ATTRIBUTE_SEPARATOR = "\x1f"
+TOKEN_SEPARATOR = "\x1e"
+STRUCTURE_DELIMITER = "\x1d"
+
+# The oldest version of CQP that Korp supports: the first with all the separator options above
+MIN_CQP_VERSION = (3, 4, 25)
 
 UNDEF_VALUE = "__UNDEF__"
 

@@ -16,7 +16,7 @@ from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.routing import APIRoute
 
-from korp import auth, caching, handler, query_translation
+from korp import auth, caching, cqp, handler, query_translation
 from korp.api.routers import query as query_routes
 from korp.api.routers import routers
 from korp.config import Settings, settings
@@ -269,6 +269,27 @@ def _get_required_cwb_settings() -> tuple[Path, Path, Path]:
     return executable, scan_executable, registry
 
 
+def _check_cqp_version(cwb: CWB) -> None:
+    """Check that the version of CQP is at least `cqp.MIN_CQP_VERSION`.
+
+    Older versions do not support the CQP options with which Korp parses concordance lines, so every concordance search
+    would fail.
+
+    Errors in running CQP propagate from `CWB.get_cqp_version`.
+
+    Args:
+        cwb: The CWB interface, with the CQP executable to check.
+
+    Raises:
+        RuntimeError: If CQP reports an older version or no version in the expected form.
+    """
+    version = cwb.get_cqp_version()
+    if version is None or version < cqp.MIN_CQP_VERSION:
+        min_version = ".".join(str(part) for part in cqp.MIN_CQP_VERSION)
+        found = ".".join(str(part) for part in version) if version else "an unknown version"
+        raise RuntimeError(f"Korp requires CQP {min_version} or newer, but {cwb.executable} is {found}")
+
+
 def create_app(config_override: dict[str, Any] | None = None) -> FastAPI:
     """Create and configure a FastAPI app instance.
 
@@ -303,6 +324,7 @@ def create_app(config_override: dict[str, Any] | None = None) -> FastAPI:
                 locale=settings.LC_COLLATE,
                 encoding=settings.CQP_ENCODING,
             )
+            _check_cqp_version(app.state.cwb)
 
             app.state.db.init(settings)
 

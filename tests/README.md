@@ -12,8 +12,8 @@ dependencies by running
 python3 -m pip install -e ".[dev]"
 ```
 
-In addition, you need to have the Corpus Workbench (CWB), in particular `cwb-encode` and `cwb-makeall`, installed and on
-`PATH` (see the [main README file](../README.md#corpus-workbench)).
+In addition, you need to have the Corpus Workbench (CWB), in particular `cwb-encode`, `cwb-makeall` and
+`cwb-align-encode`, installed and on `PATH` (see the [main README file](../README.md#corpus-workbench)).
 
 For database tests, you also need to have a MySQL/MariaDB server with a user with the privilege to create databases.
 
@@ -280,9 +280,23 @@ Sentences: 2
 Updated: 2023-01-20
 ```
 
+A corpus can be aligned with another test corpus by an alignment file _corpus_`.align` in the output format of
+`cwb-align`. It has a header line with the ids of the corpus and the aligned corpus, each followed by the structural
+attribute of the alignment, and then a line `start end start end type score` for each alignment bead. `start` and `end`
+are the positions of the first and last token of the bead in the corpus and in the aligned corpus. For example:
+
+```text
+SOURCECORPUS	sentence	TARGETCORPUS	sentence
+0	3	0	2	1:1	1
+4	8	3	6	1:1	1
+```
+
 Note that the encoded test corpus data is placed under a temporary directory for the duration of a test session, so test
 corpora are isolated from any other CWB corpora in the system. Encoded test corpus data is cached under
-`tests/data/corpora/cwb-cache` between test sessions, to avoid re-encoding it in each session.
+`tests/data/corpora/cwb-cache` between test sessions, to avoid re-encoding it in each session. If you change an aligned
+corpus but not the alignment file, update the modification time of the alignment file (for example, with `touch`) or
+remove `tests/data/corpora/cwb-cache`, so that the alignment is encoded again: only a change in the files of the source
+corpus of an alignment makes its cached data outdated.
 
 ### Corpus configuration data
 

@@ -121,16 +121,23 @@ WithinParam: TypeAlias = Annotated[
     BeforeValidator(utils.split_csv),
 ]
 
-_CONTEXT_VALUE_PATTERN = rf"\d+\s+{utils.CQP_IDENTIFIER_PATTERN}"
+# A context value is one or more context parts `<number> <unit>` separated by slashes, for example `3 line/1 sentence`.
+_CONTEXT_PART_PATTERN = rf"\d+\s+{utils.CQP_IDENTIFIER_PATTERN}"
+_CONTEXT_VALUE_PATTERN = rf"{_CONTEXT_PART_PATTERN}(?:\s*/\s*{_CONTEXT_PART_PATTERN})*"
 
 DefaultContextParam: TypeAlias = Annotated[
     Annotated[str, StringConstraints(pattern=rf"^{_CONTEXT_VALUE_PATTERN}$")] | SkipJsonSchema[None],
     Query(
         description=(
             "Default context to return around each match. Use `<number> <unit>`, for example `10 word` for token "
-            "context or `1 sentence` for structural context."
+            "context or `1 sentence` for structural context. Several context parts separated by `/` give the context "
+            "within all of them, in any order: `3 line/1 sentence` gives three lines of context, but not beyond the "
+            "sentence of the match. Without a part measured in words, such as `10 words`, put the smallest part "
+            "first, as it is the fastest; if a corpus lacks the unit of that part, the next part whose unit the corpus "
+            "has is used instead, or `10 words` if there is none, also for a single value. Character-based contexts, "
+            "such as `20 chars`, are not supported."
         ),
-        examples=["10 word", "1 sentence", "1 paragraph"],
+        examples=["10 word", "1 sentence", "1 paragraph", "3 line/1 sentence"],
     ),
 ]
 
@@ -143,9 +150,9 @@ ContextParam: TypeAlias = Annotated[
     Query(
         description=(
             "Per-corpus context to return around each match, overriding `default_context` for the specified corpora. "
-            "Each value uses `CORPUS:<number> <unit>`."
+            "Each value uses `CORPUS:<context>`, where `<context>` is as in `default_context`."
         ),
-        examples=[["romi:1 sentence", "suc3:10 word"]],
+        examples=[["romi:1 sentence", "suc3:10 word"], ["romi:2 sentence/1 paragraph"]],
     ),
     BeforeValidator(utils.split_csv),
 ]

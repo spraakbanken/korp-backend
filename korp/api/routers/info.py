@@ -50,7 +50,9 @@ class InfoResponse(schemas.CommonResponse):
     version: str = Field(
         ..., description="Version of the Korp backend.", examples=[importlib.metadata.version("korp-backend")]
     )
-    cqp_version: str = Field(..., description="CQP version reported by Corpus Workbench.", examples=["3.4.12"])
+    cqp_version: str = Field(
+        ..., description="CQP version reported by Corpus Workbench.", examples=["CQP version 3.5.1"]
+    )
     corpora: list[str] = Field(
         ...,
         description=(
