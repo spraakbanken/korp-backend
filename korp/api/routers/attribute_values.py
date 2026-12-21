@@ -328,9 +328,7 @@ async def _attribute_values(ctx: CtxDep, request: AttributeValuesRequest) -> Asy
                 elif include_counts:
                     result["corpora"][c][attribute] = corpus_stats_dict
                 else:
-                    result["corpora"][c][attribute] = sorted(
-                        corpus_stats_set, key=lambda value: (value is not None, value or "")
-                    )
+                    result["corpora"][c][attribute] = sorted(corpus_stats_set, key=_attribute_value_sort_key)
 
                 if stream:
                     progress_count += 1
@@ -367,11 +365,16 @@ async def _attribute_values(ctx: CtxDep, request: AttributeValuesRequest) -> Asy
     yield result
 
 
-def _empty_attribute_values(attribute: str, *, include_counts: bool) -> list[str] | dict[str, Any]:
+def _empty_attribute_values(attribute: str, *, include_counts: bool) -> list[str | None] | dict[str, Any]:
     """Return the empty container appropriate for an attribute-value request."""
     if include_counts or ">" in attribute:
         return {}
     return []
+
+
+def _attribute_value_sort_key(value: str | None) -> tuple[bool, str]:
+    """Return a key that sorts undefined values before strings."""
+    return value is not None, value or ""
 
 
 def _merge_into(target: dict, source: dict) -> None:
@@ -388,6 +391,6 @@ def _merge_into(target: dict, source: dict) -> None:
             elif isinstance(target[key], int):
                 target[key] += value
             elif isinstance(target[key], list):
-                target[key] = sorted(set(target[key] + value))
+                target[key] = sorted(set(target[key] + value), key=_attribute_value_sort_key)
         else:
             target[key] = deepcopy(value)
