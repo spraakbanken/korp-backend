@@ -126,7 +126,8 @@ _CONTEXT_PART_PATTERN = rf"\d+\s+{utils.CQP_IDENTIFIER_PATTERN}"
 _CONTEXT_VALUE_PATTERN = rf"{_CONTEXT_PART_PATTERN}(?:\s*/\s*{_CONTEXT_PART_PATTERN})*"
 
 DefaultContextParam: TypeAlias = Annotated[
-    Annotated[str, StringConstraints(pattern=rf"^{_CONTEXT_VALUE_PATTERN}$")] | SkipJsonSchema[None],
+    str,
+    StringConstraints(pattern=rf"^{_CONTEXT_VALUE_PATTERN}$"),
     Query(
         description=(
             "Default context to return around each match. Use `<number> <unit>`, such as `10 words` for token-based "
