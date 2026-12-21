@@ -229,7 +229,7 @@ _GRANULARITY: dict[Granularity, _GranularityConfig] = {
 def _digits_only(value: Any) -> str:
     """Extract only digit characters from a value.
 
-    Returns an empty string if the value is falsy or contains only zeros.
+    Returns an empty string for a missing date or a date with year zero.
 
     Returns:
         A string containing only the digit characters, or an empty string.
@@ -239,17 +239,26 @@ def _digits_only(value: Any) -> str:
     result = str(value)
     if not result.isdigit():
         result = "".join(c for c in result if c.isdigit())
-    if not result or not result.strip("0"):
+    if not result[:4].strip("0"):
         return ""
     return result
 
 
+def _compact_datetime(value: int, granularity: Granularity) -> datetime:
+    """Parse a compact period boundary, restoring the leading zeros lost in the integer.
+
+    Returns:
+        The boundary at the start of its granularity unit.
+    """
+    return utils.strptime(str(value).zfill(_GRANULARITY[granularity].digit_len))
+
+
 @functools.lru_cache(maxsize=4096)
-def _adjust_date(date_str: str, granularity: Granularity, *, subtract: bool = False) -> int:
-    """Adjust a date by adding or subtracting one granularity unit.
+def shift_period_boundary(value: int, granularity: Granularity, *, subtract: bool = False) -> int:
+    """Shift a compact internal boundary by one granularity unit.
 
     Args:
-        date_str: The date string (digits only).
+        value: The compact period boundary.
         granularity: The granularity level determining the delta and format.
         subtract: If True, subtract the delta; otherwise add it.
 
@@ -257,23 +266,12 @@ def _adjust_date(date_str: str, granularity: Granularity, *, subtract: bool = Fa
         The adjusted date as an integer.
     """
     g_config = _GRANULARITY[granularity]
-    padded = "0" + date_str if len(date_str) % 2 else date_str
-    d = utils.strptime(padded)
+    d = _compact_datetime(value, granularity)
     if subtract:
         d -= g_config.delta
     else:
         d += g_config.delta
     return int(d.strftime(g_config.date_fmt))
-
-
-def _compact_datetime(value: int) -> datetime:
-    """Parse an internal compact period boundary.
-
-    Returns:
-        The boundary at the start of its granularity unit.
-    """
-    raw = str(value)
-    return utils.strptime("0" + raw if len(raw) % 2 else raw)
 
 
 def _format_period_start(value: int, granularity: Granularity) -> str:
@@ -282,7 +280,7 @@ def _format_period_start(value: int, granularity: Granularity) -> str:
     Returns:
         The public start boundary.
     """
-    boundary = _compact_datetime(value)
+    boundary = _compact_datetime(value, granularity)
     if granularity in {Granularity.year, Granularity.month, Granularity.day}:
         return boundary.date().isoformat()
     return boundary.isoformat(timespec="seconds")
@@ -294,7 +292,7 @@ def _format_period_end(value: int, granularity: Granularity) -> str:
     Returns:
         The public inclusive end boundary.
     """
-    boundary = _compact_datetime(value)
+    boundary = _compact_datetime(value, granularity)
     if granularity == Granularity.year:
         return date(boundary.year, 12, 31).isoformat()
     if granularity == Granularity.month:
@@ -318,15 +316,6 @@ def serialize_period_bounds(start: int, end: int, granularity: Granularity) -> d
         "start": _format_period_start(start, granularity),
         "end": _format_period_end(end, granularity),
     }
-
-
-def shift_period_boundary(value: int, granularity: Granularity, *, subtract: bool = False) -> int:
-    """Shift a compact internal boundary by one granularity unit.
-
-    Returns:
-        The shifted compact boundary.
-    """
-    return _adjust_date(str(value), granularity, subtract=subtract)
 
 
 def _coalesce_token_periods(periods: Iterable[TokenPeriodData], granularity: Granularity) -> list[TokenPeriodData]:
@@ -832,6 +821,8 @@ def normalize_token_intervals(
 ) -> Iterable[tuple[_IntervalKey, int, int, int]]:
     """Apply the time matching strategy to each raw interval, preserving its key.
 
+    An interval is undated if either of its dates is unknown.
+
     Yields:
         The input key, normalized start and end, and token count for each retained interval.
     """
@@ -849,18 +840,21 @@ def normalize_token_intervals(
     for key, raw_start, raw_end, count in timedata:
         datefrom = _digits_only(raw_start)
         dateto = _digits_only(raw_end)
-        datefrom_short = shorten_date(datefrom) if datefrom else 0
-        dateto_short = shorten_date(dateto) if dateto else 0
+        if not datefrom or not dateto:
+            yield key, 0, 0, int(count)
+            continue
+        datefrom_short = shorten_date(datefrom)
+        dateto_short = shorten_date(dateto)
 
         if strategy == params.TimeStrategy.some_overlaps:
             # Some overlaps permitted
             # (t1 >= t1' AND t2 <= t2') OR (t1 <= t1' AND t2 >= t2')
             if datefrom_short != dateto_short:
                 if datefrom[digit_len:] != datemin[digit_len:]:
-                    datefrom_short = _adjust_date(str(datefrom_short), granularity)
+                    datefrom_short = shift_period_boundary(datefrom_short, granularity)
 
                 if dateto[digit_len:] != datemax[digit_len:]:
-                    dateto_short = _adjust_date(str(dateto_short), granularity, subtract=True)
+                    dateto_short = shift_period_boundary(dateto_short, granularity, subtract=True)
 
                 # Check that datefrom is still before dateto
                 if not datefrom < dateto:
@@ -893,19 +887,18 @@ def build_token_periods(intervals: list[tuple[int, int, int]], granularity: Gran
     segments = []  # List of (start, end) tuples representing the time buckets to calculate frequency for
     for start_marker, end_marker in itertools.pairwise(markers):
         if start_marker[0] == "t":
-            start = _adjust_date(str(start_marker[1]), granularity) if start_marker[1] else 0
+            # The undated bucket ends at zero, outside the calendar.
+            if not start_marker[1]:
+                continue
+            start = shift_period_boundary(start_marker[1], granularity)
             if start == end_marker[1] and end_marker[0] == "f":
                 continue
         else:
             start = start_marker[1]
 
-        end = (
-            0
-            if not end_marker[1]
-            else end_marker[1]
-            if end_marker[0] == "t"
-            else _adjust_date(str(end_marker[1]), granularity, subtract=True)
-        )
+        end = end_marker[1]
+        if end_marker[0] == "f":
+            end = shift_period_boundary(end, granularity, subtract=True)
         segments.append((start, end))
 
     return _coalesce_token_periods(_calculate_series_sweepline(segments, intervals), granularity)
