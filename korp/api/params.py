@@ -129,15 +129,18 @@ DefaultContextParam: TypeAlias = Annotated[
     Annotated[str, StringConstraints(pattern=rf"^{_CONTEXT_VALUE_PATTERN}$")] | SkipJsonSchema[None],
     Query(
         description=(
-            "Default context to return around each match. Use `<number> <unit>`, for example `10 word` for token "
-            "context or `1 sentence` for structural context. Several context parts separated by `/` give the context "
-            "within all of them, in any order: `3 line/1 sentence` gives three lines of context, but not beyond the "
-            "sentence of the match. Without a part measured in words, such as `10 words`, put the smallest part "
-            "first, as it is the fastest; if a corpus lacks the unit of that part, the next part whose unit the corpus "
-            "has is used instead, or `10 words` if there is none, also for a single value. Character-based contexts, "
-            "such as `20 chars`, are not supported."
+            "Default context to return around each match. Use `<number> <unit>`, such as `10 words` for token-based "
+            "context or `1 sentence` for structural context. Multiple context limits can be combined using `/`, in "
+            "which case the returned context is restricted by all applicable limits. For example, "
+            "`10 words/1 sentence` returns up to ten tokens on each side of the match without extending beyond the "
+            "matching sentence. Limits can be specified in any order, but when combining only structural limits, "
+            "preferably list the smallest context first, as in `3 line/1 sentence`, for better performance. If the "
+            "corpus lacks the structure specified by the first limit, the next limit whose structure is available "
+            "in the corpus is used instead, or `10 words` if none of the specified structures are available. "
+            "A structural limit may have no effect in passages where the corresponding annotation is absent. "
+            "Character-based context, such as `20 chars`, is not supported."
         ),
-        examples=["10 word", "1 sentence", "1 paragraph", "3 line/1 sentence"],
+        examples=["10 words", "1 sentence", "1 paragraph", "10 words/1 sentence", "3 line/1 sentence"],
     ),
 ]
 

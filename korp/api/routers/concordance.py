@@ -60,13 +60,20 @@ Repeat the `cqp` parameter to run multiple queries in sequence, where each query
 previous one. When multiple `cqp` parameters are used with the default `expand_prequeries=true`, the query also needs
 `default_within` or per-corpus `within` values so intermediate results can be expanded to a structural context.
 
-Context is controlled by `default_context`, or per corpus with `context`, `left_context`, and `right_context`.
-`left_context` and `right_context` let you request asymmetric context around the match. A context value can combine
-several context parts with `/`, giving the context within all of them: for example, `3 line/1 sentence` gives three
-lines of context, but not beyond the sentence of the match. CQP retrieves the context of the part measured in words,
-such as `10 words`, or of the first part if there is none, and the other parts only trim it. Without a part in words,
-put the smallest part first, as it is the fastest. If a corpus lacks the unit of the part that CQP retrieves, the next
-part whose unit the corpus has is retrieved instead, or `10 words` if there is none, also for a single value.
+Context is controlled by `default_context`, or per corpus with `context`, `left_context`, and `right_context`. Use
+`left_context` and `right_context` to request asymmetric context around the match. If only one side is specified, the
+other uses `default_context`.
+
+A context value can combine multiple limits using `/`, in which case the returned context is restricted by all
+applicable limits. For example, `10 words/1 sentence` returns up to ten tokens on each side of the match without
+extending beyond the matching sentence, while `3 line/1 sentence` limits the context to three lines within the matching
+sentence. Limits can be specified in any order, but when combining only structural limits, preferably list the
+smallest context first for better performance. If the corpus lacks the structure specified by the first limit, the
+next limit whose structure is available in the corpus is used instead, or `10 words` if none of the specified
+structures are available.
+
+A structural limit may have no effect in passages where the corresponding annotation is absent. Character-based
+context is not supported.
 
 When `free_order=true`, token order in the CQP query does not matter. Each occurrence of a matched query token is
 highlighted separately, and the row's `matches` list contains multiple match objects. Free-order searches require
@@ -96,7 +103,8 @@ corpus. Listing several corpus ids on one marker lets pairs that use the same al
 for example `:LINKED_CORPUS:corpus-a-eng|corpus-b-eng [word="cat"]`.
 
 The returned KWIC row has the `BASE|ALIGNED` pair in `corpus`. Its `tokens` contain the base-corpus context, while
-`aligned` contains the aligned context keyed by aligned corpus id.
+`aligned` contains the aligned context keyed by aligned corpus id. Combined context limits trim the base-corpus
+context only.
 
 ### Examples
 

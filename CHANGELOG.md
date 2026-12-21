@@ -30,10 +30,9 @@ Version 9 is a breaking rewrite of the backend and its HTTP API.
 - Added `ALLOW_CACHE_BYPASS` (default `false`) to control whether requests can bypass server caching with `cache=false`.
 - Added `sort_corpora` to `/concordance` and `CONCORDANCE_SORT_CORPORA_DEFAULT` (default `true`), so that concordances
   can follow the order of the corpora in the request instead of their sorted order.
-- Added combined context values such as `3 line/1 sentence`, whose context parts separated by `/` give the context
-  within all of them, to `default_context`, `context`, `left_context` and `right_context` of `/concordance` and
-  `/concordance/sample`, and to `default_context` of `/dependency-relations/sentences` and
-  `/dependency-relations/time/sentences`.
+- Added combined context limits such as `10 words/1 sentence` to `default_context`, `context`, `left_context` and
+  `right_context` of `/concordance` and `/concordance/sample`, and to `default_context` of
+  `/dependency-relations/sentences` and `/dependency-relations/time/sentences`.
 
 ### Changed
 
@@ -129,8 +128,7 @@ Version 9 is a breaking rewrite of the backend and its HTTP API.
 - Removed `/struct_values`; use `/attribute-values` with the `attributes` parameter.
 - Removed support for character-based contexts, such as `20 chars`, in `default_context`, `context`, `left_context`
   and `right_context` of `/concordance` and `/concordance/sample`, and in `default_context` of
-  `/dependency-relations/sentences` and `/dependency-relations/time/sentences`, as CQP cuts such contexts in the
-  middle of words. They now return a 422 error.
+  `/dependency-relations/sentences` and `/dependency-relations/time/sentences`. These values now return a 422 error.
 - Removed the `/` alias for `/info`.
 - Removed form-encoded POST requests. POST operations now accept strict `application/json` bodies.
 
