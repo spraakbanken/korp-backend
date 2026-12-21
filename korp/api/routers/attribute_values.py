@@ -258,7 +258,7 @@ async def _attribute_values(ctx: CtxDep, request: AttributeValuesRequest) -> Asy
         async def _worker(corpus: str, attr: str, send_channel: anyio.abc.ObjectSendStream) -> None:
             """Worker function to run a frequency query in a thread."""
             async with send_channel:  # Closes the channel when done
-                lines, _nr_hits, _corpus_size = await anyio.to_thread.run_sync(  # type: ignore
+                lines, _nr_hits, _corpus_size = await anyio.to_thread.run_sync(
                     partial(  # Use partial to be able to pass keyword arguments
                         frequencies_router.simple_frequency_query_worker,
                         ctx=ctx,

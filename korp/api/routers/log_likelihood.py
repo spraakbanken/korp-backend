@@ -5,7 +5,7 @@ import dataclasses
 import math
 from collections import defaultdict
 from collections.abc import AsyncIterator
-from typing import Annotated, Self, TypeAlias
+from typing import Annotated, Self, TypeAlias, TypedDict
 
 from fastapi import APIRouter, Query
 from pydantic import AfterValidator, BeforeValidator, Field, model_validator
@@ -94,6 +94,11 @@ MaxResultsParam: TypeAlias = Annotated[
 
 
 _FrequencyKey: TypeAlias = tuple[tuple[str, tuple[str, ...]], ...]
+
+
+class _FrequencySet(TypedDict):
+    total: int
+    freq: dict[_FrequencyKey, int]
 
 
 class LogLikelihoodRow(schemas.ResponseModel):
@@ -281,7 +286,7 @@ async def _log_likelihood_stream(
     def compute_ll_stats(
         ll_list: list[tuple[float, _FrequencyKey]],
         count: int | None,
-        sets: list[dict],
+        sets: list[_FrequencySet],
     ) -> tuple[list[tuple[float, _FrequencyKey]], float]:
         """Calculate average and truncate the grouped-value list.
 
@@ -321,6 +326,7 @@ async def _log_likelihood_stream(
         return new_list, avg
 
     result = {}
+    sets: list[_FrequencySet]
 
     # If same CQP for both sets, handle as one query for better performance
     if same_cqp:
@@ -350,7 +356,7 @@ async def _log_likelihood_stream(
             utils.async_generator_to_dict(frequencies.perform_frequency_query(frequency_params_2, ctx, abort_signal)),
         )
 
-        sets = [{}, {}]
+        sets = [{"total": 0, "freq": {}}, {"total": 0, "freq": {}}]
         for i, res in enumerate((frequency_result_1, frequency_result_2)):
             statistics = res["results"][0]
             sets[i]["total"] = statistics["combined"]["sums"]["absolute"]

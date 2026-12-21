@@ -10,7 +10,7 @@ from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import date
 from enum import StrEnum
-from typing import Annotated, Any, Literal, TypeAlias, cast
+from typing import Annotated, Any, Literal, TypeAlias, TypedDict, cast
 
 from fastapi import APIRouter, Query
 from pydantic import BeforeValidator, Field, StringConstraints
@@ -34,6 +34,33 @@ router = APIRouter(tags=["Dependency Relations"])
 
 # (role, head_string, head_pos, relation, dependent_string, dependent_pos, dependent_extra)
 RelationKey = tuple[str, str, str, str, str, str, str]
+
+
+class _OverallRelationEntry(TypedDict):
+    key: RelationKey
+    role: str
+    relation: str
+    head: str
+    head_pos: str
+    dependent: str
+    dependent_pos: str
+    dependent_extra: str
+    freq: int
+    freq_relative: float
+    mi: float
+    rmi: float
+    sources: list[str]
+
+
+class _PeriodBucket(TypedDict):
+    period_start: int | None
+    period_end: int | None
+    freq_sum: int
+    head_rel_sum: int
+    dep_rel_sum: int
+    rel_sum: int
+    corpus_size_sum: int
+    sources: set[str]
 
 
 RMI_MULTIPLIER = 1_000
@@ -377,7 +404,9 @@ def _calc_mi(freq: int, head_rel_freq: int, dep_rel_freq: int, rel_freq: int) ->
     return freq * math.log2((rel_freq * freq) / (head_rel_freq * dep_rel_freq))
 
 
-def _relation_output(entry: dict, measures: Container[DependencyRelationMeasure]) -> dict[str, str | int | float]:
+def _relation_output(
+    entry: Mapping[str, Any], measures: Container[DependencyRelationMeasure]
+) -> dict[str, str | int | float]:
     """Build the standard relation output dictionary.
 
     Args:
@@ -872,7 +901,7 @@ def _build_overall_only_relations(
     if not relation_buckets:
         return []
 
-    relation_entries = []
+    relation_entries: list[_OverallRelationEntry] = []
 
     # Compute MI and build entries
     for key, bucket in relation_buckets.items():
@@ -1071,7 +1100,7 @@ class _DependencyRelationsAccumulator:
 
     def _accumulate_period(
         self,
-        period_accumulator: dict[tuple[RelationKey, int | None], dict],
+        period_accumulator: dict[tuple[RelationKey, int | None], _PeriodBucket],
         key: RelationKey,
         year: int | None,
         freq: int,
@@ -1111,7 +1140,7 @@ class _DependencyRelationsAccumulator:
             period_start = max(period_start, period_min)
 
         bucket_key = (key, period_index)
-        bucket = period_accumulator.get(bucket_key)
+        bucket: _PeriodBucket | None = period_accumulator.get(bucket_key)
         if bucket is None:
             bucket = {
                 "period_start": period_start,
@@ -1134,7 +1163,7 @@ class _DependencyRelationsAccumulator:
 
     @staticmethod
     def _finalize_periods(
-        period_accumulator: dict[tuple[RelationKey, int | None], dict],
+        period_accumulator: dict[tuple[RelationKey, int | None], _PeriodBucket],
     ) -> dict[RelationKey, list[dict]]:
         """Convert period accumulator to final per-period map.
 
@@ -1248,7 +1277,7 @@ class _DependencyRelationsAccumulator:
 
         # Initialize accumulators
         per_year_map: dict[RelationKey, list[dict]] = defaultdict(list) if include_years else {}
-        period_accumulator: dict[tuple[RelationKey, int | None], dict] = {}
+        period_accumulator: dict[tuple[RelationKey, int | None], _PeriodBucket] = {}
         overall_accumulator: dict[RelationKey, dict] = {}
         rel_years_map = {rel: self._get_years_for_relation(rel) for rel in self.years_by_rel}
 
@@ -1904,7 +1933,7 @@ async def _dependency_relations_impl(
             bounds=bounds,
         )
 
-    overall_relation_entries = []
+    overall_relation_entries: list[_OverallRelationEntry] = []
     if overall_map:
         for key, bucket in overall_map.items():
             strings = acc.triple_strings.get(key)
@@ -1929,7 +1958,7 @@ async def _dependency_relations_impl(
                 }
             )
 
-    selected_entries: list[dict[str, Any]] = []
+    selected_entries: list[_OverallRelationEntry] = []
     selected_keys: list[RelationKey] = []
 
     if overall_relation_entries:
@@ -1940,7 +1969,7 @@ async def _dependency_relations_impl(
         overall_relation_entries.sort(
             key=lambda entry: (entry["relation"], entry.get(sort_field.value, entry["mi"])), reverse=True
         )
-        counters: Counter[tuple[object, str]] = Counter()
+        counters: Counter[tuple[str, str]] = Counter()
         for entry in overall_relation_entries:
             key = (entry["relation"], entry["role"])
             counters[key] += 1

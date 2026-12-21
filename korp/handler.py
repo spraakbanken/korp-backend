@@ -345,7 +345,8 @@ def enforce_ctx_dependency(
         p = signature.parameters.get(param_name) or signature.parameters.get(f"_{param_name}")
 
         methods = f"[{','.join(sorted(r.methods or []))}]"
-        where = f"{path:30s} {methods:12s} {r.endpoint.__module__}.{r.endpoint.__name__}"
+        endpoint_name = getattr(r.endpoint, "__name__", type(r.endpoint).__name__)
+        where = f"{path:30s} {methods:12s} {r.endpoint.__module__}.{endpoint_name}"
         if p is None:
             violations.append(f"{where}\n  - missing required parameter `{param_name}: {ctx_dependency_name}`")
             continue

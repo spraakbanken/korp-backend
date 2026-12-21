@@ -285,12 +285,12 @@ async def info(
     if ctx.common.cache:
         cache_prefix = await caching.cache_prefix(cache)
         cache_key = f"{cache_prefix}:info{'_exclude_undefined_corpora' if query.exclude_undefined_corpora else ''}"
-        result = await cache.get(cache_key)
-        if result:
+        cached_result = await cache.get(cache_key)
+        if cached_result:
             if ctx.common.debug:
-                result.setdefault("debug", {})
-                result["debug"]["cache_read"] = True
-            yield result
+                cached_result.setdefault("debug", {})
+                cached_result["debug"]["cache_read"] = True
+            yield cached_result
             return
 
     cwb_corpora = ctx.cwb.run_cqp("show corpora;")
@@ -307,7 +307,7 @@ async def info(
         # kept, as without `exclude_undefined_corpora`.
         protected = [corpus for corpus in protected if corpus not in undefined]
 
-    result = {
+    result: dict[str, Any] = {
         "version": importlib.metadata.version("korp-backend"),
         "cqp_version": version,
         "corpora": corpora,

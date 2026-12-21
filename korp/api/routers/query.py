@@ -1,5 +1,4 @@
 """Query translation and CQP optimization routes."""
-
 from typing import Annotated, Any, Literal, TypeAlias
 
 from fastapi import APIRouter, Query
@@ -9,6 +8,7 @@ from pydantic.json_schema import SkipJsonSchema
 from korp import cqp
 from korp.api import params, schemas
 from korp.api.requests import QueryRequestModel, RequestModel
+from korp.cqp import CQPParams
 from korp.dependencies import CtxDep, QueryCtxDep
 from korp.handler import api_handler, docs_response
 from korp.query_translation import translate_query
@@ -132,7 +132,7 @@ def _optimize(request: OptimizeRequest) -> dict:
         A dictionary with the optimized CQP query (or the original if optimization was not possible) and the
             optimization status.
     """
-    cqp_params: dict[str, str | int] = {"within": request.within or "sentence"}
+    cqp_params: CQPParams = {"within": request.within or "sentence"}
     free_order = request.free_order
 
     optimization_status, optimized_cqp = cqp.optimize_query(

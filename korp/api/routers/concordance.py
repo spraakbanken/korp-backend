@@ -1,5 +1,4 @@
 """Router for concordance search routes."""
-
 import base64
 import binascii
 import dataclasses
@@ -28,6 +27,7 @@ from korp import auth, caching, cqp, handler, query_translation, utils
 from korp.api import params, schemas
 from korp.api.requests import QueryRequestModel
 from korp.config import settings
+from korp.cqp import CQPParams
 from korp.cwb import CWB
 from korp.dependencies import AbortDep, AbortSignal, CtxDep, QueryCtxDep
 from korp.handler import APIValidationError, api_handler
@@ -797,7 +797,7 @@ def parse_parameters(
     context_limits: defaultdict[str, tuple[ContextLimits, ContextLimits]] = defaultdict(
         lambda: (default_limits, default_limits)
     )
-    contexts = {}
+    contexts: dict[str, dict[str, str]] = {}
 
     for context_type, context_pairs in {
         "left_context": left_context,
@@ -1504,7 +1504,7 @@ def query_corpus(
     # CQP optimization is currently always enabled
     optimize = True
 
-    cqpparams = {"within": within, "cut": max_hits_per_corpus}
+    cqp_params: CQPParams = {"within": within, "cut": max_hits_per_corpus}
 
     # Handle aligned corpora
     linked_corpus = None
@@ -1516,11 +1516,11 @@ def query_corpus(
         for c in cqp_query:
             cs = c.split("LINKED_CORPUS:")
 
-            # In a multi-language query, the "within" argument must be placed directly
-            # after the main (first language) query
+            # If there are additional queries for the linked corpora, the "within" parameter needs to be applied to the
+            # main corpus query only.
             if len(cs) > 1 and within:
                 cs[0] = f"{cs[0].rstrip()[:-1]} within {within} : "
-                del cqpparams["within"]
+                del cqp_params["within"]
 
             cc = [cs[0]]
 
@@ -1577,22 +1577,22 @@ def query_corpus(
         os.utime(cache.filename)
     else:
         for i, c in enumerate(cqp_query):
-            cqpparams_temp = cqpparams.copy()
+            cqp_params_temp = cqp_params.copy()
             pre_query = i + 1 < len(cqp_query)
 
             if pre_query and expand_prequeries:
-                cqpparams_temp["expand"] = "to " + cast(str, within)
+                cqp_params_temp["expand"] = "to " + cast(str, within)
 
             if free_order:
-                retcode, free_query = cqp.optimize_query(c, cqpparams_temp, free_order=True)
+                retcode, free_query = cqp.optimize_query(c, cqp_params_temp, free_order=True)
                 if retcode == cqp.QueryOptimizeResult.NOT_POSSIBLE:
                     raise cqp.CQPError("Couldn't convert into free-order query.")
                 cmd += free_query
             elif optimize and expand_prequeries:
                 # We can only optimize when expand_prequeries is enabled
-                cmd += cqp.optimize_query(c, cqpparams_temp, find_match=(not pre_query))[1]
+                cmd += cqp.optimize_query(c, cqp_params_temp, find_match=(not pre_query))[1]
             else:
-                cmd += cqp.make_query(cqp.make_cqp(c, **cqpparams_temp))
+                cmd += cqp.make_query(cqp.make_cqp(c, **cqp_params_temp))
 
             if pre_query:
                 cmd.append("Last;")
@@ -1607,7 +1607,7 @@ def query_corpus(
             tokens, _ = cqp.parse_cqp(cqp_query[-1])
             cmd.append("Last;")
             cmd.append(f"cut {start} {end};")
-            cmd += cqp.make_query(cqp.make_cqp(f"({' | '.join(set(tokens))})", **cqpparams))
+            cmd += cqp.make_query(cqp.make_cqp(f"({' | '.join(set(tokens))})", **cqp_params))
 
         cmd.append(f"show +{' +'.join(attributes)};")
         if len(context) == 1:

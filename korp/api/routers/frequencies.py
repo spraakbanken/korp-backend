@@ -21,6 +21,7 @@ from korp import auth, caching, cqp, handler, query_translation, utils
 from korp.api import params, schemas
 from korp.api.requests import QueryRequestModel, RequestModel
 from korp.config import settings
+from korp.cqp import CQPParams
 from korp.dependencies import AbortDep, AbortSignal, CtxDep, QueryCtxDep
 from korp.handler import APIValidationError, api_handler
 from korp.memcached import CacheError, MemcachedSyncClient
@@ -782,7 +783,7 @@ async def perform_frequency_query(
             if abort_signal and abort_signal.is_set():
                 return
             try:
-                lines, nr_hits, corpus_size = await anyio.to_thread.run_sync(  # type: ignore
+                lines, nr_hits, corpus_size = await anyio.to_thread.run_sync(
                     partial(  # Use partial to be able to pass keyword arguments
                         frequency_worker,
                         ctx=ctx,
@@ -1520,9 +1521,10 @@ async def _frequencies_time_stream(
     df = request_state.effective_date_from
     dt = request_state.effective_date_to
 
-    result = {}
+    result: dict[str, Any] = {}
+    corpus_results: dict[str, list[dict[str, Any]]] = {}
     if include_per_corpus:
-        result["corpora"] = {}
+        result["corpora"] = corpus_results
     if ctx.common.debug:
         result["debug"] = {"cqp": frequency_params.cqp_query}
 
@@ -1555,21 +1557,22 @@ async def _frequencies_time_stream(
     if include_per_corpus:
         # Add zero values for the corpora we removed because of the selected date span
         for c in set(corpora_copy).difference(set(frequency_params.corpora)):
-            result["corpora"][c] = [
+            corpus_results[c] = [
                 {"periods": [], "sums": {"absolute": 0, "relative": 0.0}}
                 for _ in range(len(frequency_params.subcqp) + 1)
             ]
-            for i, c2 in enumerate(result["corpora"][c][1:]):
+            for i, c2 in enumerate(corpus_results[c][1:]):
                 c2["cqp"] = frequency_params.subcqp[i]
 
     # Add zero values for the combined results if no corpora are within the selected date span
     if include_combined and not frequency_params.corpora:
-        result["combined"] = [
+        combined_results: list[dict[str, Any]] = [
             {"periods": [], "sums": {"absolute": 0, "relative": 0.0}} for _ in range(len(frequency_params.subcqp) + 1)
         ]
-        for i, c in enumerate(result["combined"][1:]):
+        for i, c in enumerate(combined_results[1:]):
             c["cqp"] = frequency_params.subcqp[i]
 
+        result["combined"] = combined_results
         yield result
         return
 
@@ -1663,7 +1666,7 @@ async def _frequencies_time_stream(
         empty_periods: list[list[token_distribution.TokenPeriodData]] = [[] for _ in range(query_count)]
         for c in frequency_params.corpora:
             corpus_periods = corpus_timedata.corpora.get(c, [])
-            result["corpora"][c] = [
+            corpus_results[c] = [
                 _time_statistics(
                     corpus_periods,
                     search_periods,
@@ -1922,21 +1925,21 @@ def frequency_query_worker(
             return cached
 
     optimize = True
-    cqpparams = {"within": within}
+    cqp_params: CQPParams = {"within": within}
 
     cmd = [f"{corpus.upper()};"]
-    cqpparams_temp = {}
+    cqp_params_temp: CQPParams = {}
     for i, c in enumerate(base_cqp):
-        cqpparams_temp = cqpparams.copy()
+        cqp_params_temp = cqp_params.copy()
         pre_query = i + 1 < len(base_cqp)
 
         if pre_query and expand_prequeries:
-            cqpparams_temp["expand"] = "to " + cast(str, within)
+            cqp_params_temp["expand"] = "to " + cast(str, within)
 
         if optimize:
-            cmd += cqp.optimize_query(c, cqpparams_temp, find_match=(not pre_query))[1]
+            cmd += cqp.optimize_query(c, cqp_params_temp, find_match=(not pre_query))[1]
         else:
-            cmd += cqp.make_query(cqp.make_cqp(c, **cqpparams_temp))
+            cmd += cqp.make_query(cqp.make_cqp(c, **cqp_params_temp))
 
         if pre_query:
             cmd += ["Last;"]
@@ -1962,12 +1965,12 @@ def frequency_query_worker(
 
     if subcqp:
         cmd += ["mainresult=Last;"]
-        if "expand" in cqpparams_temp:
-            del cqpparams_temp["expand"]
+        if "expand" in cqp_params_temp:
+            del cqp_params_temp["expand"]
         for c in subcqp:
             cmd += [".EOL.;"]
             cmd += ["mainresult;"]
-            cmd += cqp.optimize_query(c, cqpparams_temp, find_match=True)[1]
+            cmd += cqp.optimize_query(c, cqp_params_temp, find_match=True)[1]
             cmd += [
                 """tabulate Last {} > "| sort | uniq -c | sort -nr";""".format(
                     ", ".join(f"match .. matchend {g[0]}" for g in group_by)

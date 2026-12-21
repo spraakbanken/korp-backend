@@ -7,6 +7,7 @@ import secrets
 from collections import defaultdict
 from collections.abc import Sequence
 from enum import Enum
+from typing import TypedDict
 
 from korp import utils
 
@@ -45,6 +46,13 @@ class CQPError(Exception):
 
 class MissingQueryAttributeError(CQPError):
     """A CQP search references an attribute or structure absent from the corpus."""
+
+
+class CQPParams(TypedDict, total=False):
+    """TypedDict for CQP parameters."""
+    within: str | None
+    cut: int | None
+    expand: str | None
 
 
 def translate_undef(s: str | None) -> str | None:
@@ -173,7 +181,7 @@ def parse_cqp(cqp: str) -> tuple[list[str], bool]:
     return tokens, has_pending_content
 
 
-def make_cqp(cqp: str, within: str | None = None, cut: str | None = None, expand: str | None = None) -> str:
+def make_cqp(cqp: str, within: str | None = None, cut: int | None = None, expand: str | None = None) -> str:
     """Combine CQP query and extra options into a single CQP query string.
 
     Args:
@@ -301,7 +309,7 @@ class QueryOptimizeResult(Enum):
 
 
 def optimize_query(
-    cqp: str, cqp_params: dict, find_match: bool = True, expand: bool = True, free_order: bool = False
+    cqp: str, cqp_params: CQPParams, find_match: bool = True, expand: bool = True, free_order: bool = False
 ) -> tuple[QueryOptimizeResult, list[str]]:
     """Optimize simple queries using TAB or MU queries.
 

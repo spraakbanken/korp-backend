@@ -274,7 +274,7 @@ def _get_mode_sync(
     corpora: list[str] | None,
     corpus_files: list[Path],
     cached_corpora: dict[Path, dict] | None = None,
-) -> dict[str, dict]:
+) -> dict[Path, dict]:
     """Build configuration structure for a given mode (synchronous part).
 
     Args:
@@ -493,7 +493,7 @@ async def get_mode(ctx: Ctx, mode_name: str, corpora: list[str] | None) -> dict 
             cache_keys[corpus_key]: data for corpus_key, data in (await cache.get_many(cache_keys.keys())).items()
         }
 
-    to_cache = await anyio.to_thread.run_sync(  # type: ignore
+    to_cache = await anyio.to_thread.run_sync(
         partial(_get_mode_sync, mode, mode_name, corpora, corpus_files, cached_corpora)
     )
 
@@ -501,7 +501,7 @@ async def get_mode(ctx: Ctx, mode_name: str, corpora: list[str] | None) -> dict 
         for corpus_file, corpus_def in to_cache.items():
             try:
                 await cache.add(
-                    f"{cache_prefix}:corpus_config_{Path(corpus_file).name}",
+                    f"{cache_prefix}:corpus_config_{corpus_file.name}",
                     corpus_def,
                 )
             except CacheError:
