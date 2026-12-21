@@ -1187,6 +1187,16 @@ class _FrequencyTimeRequestState:
     effective_date_to: datetime | None
 
 
+def _parse_corpus_date(value: str) -> datetime:
+    """Parse a corpus date string into a datetime object, handling 1-4 digit years.
+
+    Returns:
+        The parsed corpus date and time.
+    """
+    value = re.sub(r"^([0-9]{1,3})(?=-)", lambda match: match[1].zfill(4), value)
+    return utils.strptime(re.sub(r"\D", "", value))
+
+
 async def _resolve_frequencies_time_request(
     ctx: CtxDep,
     corpora: params.CorporaParam,
@@ -1242,8 +1252,8 @@ async def _resolve_frequencies_time_request(
             first_date = corpus["info"].get("first_date")
             last_date = corpus["info"].get("last_date")
             if first_date and last_date:
-                first_date = utils.strptime(re.sub(r"\D", "", first_date))
-                last_date = utils.strptime(re.sub(r"\D", "", last_date))
+                first_date = _parse_corpus_date(first_date)
+                last_date = _parse_corpus_date(last_date)
                 parsed_date_from = min(parsed_date_from, first_date) if parsed_date_from else first_date
                 parsed_date_to = max(parsed_date_to, last_date) if parsed_date_to else last_date
 
@@ -1466,6 +1476,15 @@ def _frequency_time_rows(lines: Iterable[str], granularity: params.Granularity) 
     Yields:
         The query index, start and end dates, and count from each CQP row.
     """
+
+    def compact_date(date_value: str, time_value: str) -> str:
+        date_value = date_value.partition(" ")[0]
+        if not date_value:
+            return ""
+        if date_value.isdigit():
+            date_value = date_value.zfill(8)
+        return date_value + time_value.partition(" ")[0]
+
     query_no = 0
     include_time = granularity in {granularity.hour, granularity.minute, granularity.second}
     for line in lines:
@@ -1473,15 +1492,13 @@ def _frequency_time_rows(lines: Iterable[str], granularity: params.Granularity) 
             query_no += 1
             continue
         count, values = line.lstrip().split(" ", 1)
+        fields = values.strip(" ").split("\t")
         if include_time:
-            datefrom, timefrom, dateto, timeto = values.strip(" ").split("\t")
-            start = datefrom.partition(" ")[0] + timefrom.partition(" ")[0]
-            end = dateto.partition(" ")[0] + timeto.partition(" ")[0]
+            datefrom, timefrom, dateto, timeto = fields
         else:
-            datefrom, dateto = values.strip(" ").split("\t")
-            start = datefrom.partition(" ")[0]
-            end = dateto.partition(" ")[0]
-        yield query_no, start, end, int(count)
+            datefrom, dateto = fields
+            timefrom = timeto = ""
+        yield query_no, compact_date(datefrom, timefrom), compact_date(dateto, timeto), int(count)
 
 
 def _frequency_time_periods(
@@ -1531,9 +1548,6 @@ async def _frequencies_time_stream(
     # Get date range of selected corpora
     corpus_data = request_state.corpus_data
     corpora_copy = frequency_params.corpora.copy()
-
-    def _parse_corpus_date(date_str: str) -> datetime:
-        return utils.strptime(re.sub(r"\D", "", date_str))
 
     if request_state.date_range.date_from and request_state.date_range.date_to:
         assert df is not None

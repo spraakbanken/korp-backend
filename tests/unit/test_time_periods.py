@@ -1,7 +1,9 @@
 """Regression tests for early and undated periods in Korp's time statistics."""
 
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import anyio
 import pytest
@@ -83,19 +85,39 @@ def test_unknown_year_and_half_dated_rows(strategy: TimeStrategy) -> None:
     }
 
 
-def test_frequency_time_early_periods(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Align hits from padded CQP dates with corpus token counts in year 1."""
+@pytest.mark.parametrize("year", ["0001", "5", "50", "832"])
+@pytest.mark.parametrize("explicit_bounds", [False, True])
+def test_frequency_time_early_periods(monkeypatch: pytest.MonkeyPatch, year: str, explicit_bounds: bool) -> None:
+    """Align CQP hits, corpus metadata and SQL token counts for early years."""
+    padded_year = year.zfill(4)
+    next_year = f"{int(year) + 1:04d}"
     monkeypatch.setattr(
         frequencies,
         "frequency_query_worker",
-        lambda **_: (["  2 00011201\t00011231", "  1 00000000\t00011231"], 3, 300),
+        lambda **_: ([f"  2 {year}1101\t{year}1231", f"  1 00000000\t{year}1231"], 3, 300),
+    )
+    monkeypatch.setattr(
+        frequencies.info,
+        "get_corpus_info",
+        AsyncMock(
+            return_value={
+                "corpora": {
+                    "A": {
+                        "info": {
+                            "first_date": f"{year}-10-01 00:00:00",
+                            "last_date": f"{int(next_year)}-01-31 23:59:59",
+                        }
+                    }
+                }
+            }
+        ),
     )
 
     async def distribution(**_kwargs: Any) -> token_distribution.TokenDistributionData:  # ruff: ignore[unused-async]
         return token_distribution.build_token_distribution(
             [
-                {"corpus": "A", "df": "0001-11-01", "dt": "0002-01-31", "sum": 100},
-                {"corpus": "A", "df": "0000-00-00", "dt": "0001-12-31", "sum": 5},
+                {"corpus": "A", "df": f"{padded_year}-10-01", "dt": f"{next_year}-01-31", "sum": 100},
+                {"corpus": "A", "df": "0000-00-00", "dt": f"{padded_year}-12-31", "sum": 5},
             ],
             granularity=Granularity.month,
         )
@@ -104,13 +126,16 @@ def test_frequency_time_early_periods(monkeypatch: pytest.MonkeyPatch) -> None:
 
     async def run() -> dict[str, Any]:
         ctx = cast(Any, SimpleNamespace(common=SimpleNamespace(cache=False, debug=False, stream=False)))
-        state = frequencies._FrequencyTimeRequestState(
-            frequency_params=frequencies.FrequencyParameters(corpora=["A"], cqp_query=["[]"], subcqp=[]),
-            corpus_data={"corpora": {}},
-            date_range=token_distribution.validate_date_range(None, None),
-            effective_date_from=None,
-            effective_date_to=None,
+        state = await frequencies._resolve_frequencies_time_request(
+            ctx,
+            corpora=["A"],
+            cqp_query=["[]"],
+            granularity=Granularity.month,
+            date_from=f"{padded_year}-10-01" if explicit_bounds else None,
+            date_to=f"{next_year}-01-31T23:59:59" if explicit_bounds else None,
         )
+        assert state.effective_date_from == datetime(int(year), 10, 1)
+        assert state.effective_date_to == datetime(int(next_year), 1, 31, 23, 59, 59)
         (result,) = [
             item async for item in frequencies._frequencies_time_stream(ctx, state, granularity=Granularity.month)
         ]
@@ -119,10 +144,25 @@ def test_frequency_time_early_periods(monkeypatch: pytest.MonkeyPatch) -> None:
 
     result = anyio.run(run)
     periods = [
-        {"start": "0001-11-01", "end": "0001-11-30", "absolute": 0, "relative": 0.0},
-        {"start": "0001-12-01", "end": "0001-12-31", "absolute": 2, "relative": 20_000.0},
-        {"start": "0002-01-01", "end": "0002-01-31", "absolute": 0, "relative": 0.0},
+        {"start": f"{padded_year}-10-01", "end": f"{padded_year}-10-31", "absolute": 0, "relative": 0.0},
+        {"start": f"{padded_year}-11-01", "end": f"{padded_year}-12-31", "absolute": 2, "relative": 20_000.0},
+        {"start": f"{next_year}-01-01", "end": f"{next_year}-01-31", "absolute": 0, "relative": 0.0},
         {"dated": False, "absolute": 1, "relative": 200_000.0},
     ]
     assert result["corpora"]["A"][0]["periods"] == periods
     assert result["combined"][0]["periods"] == periods
+
+
+def test_frequency_time_unpadded_date_with_time() -> None:
+    """Restore the year width before joining the CWB date and time fields."""
+    rows = frequencies._frequency_time_rows(
+        [
+            "  2 8320101\t120000\t8320101\t135959",
+            "  1 \t120000\t8320101\t135959",
+        ],
+        Granularity.hour,
+    )
+    assert list(token_distribution.normalize_token_intervals(rows, Granularity.hour, TimeStrategy.some_overlaps)) == [
+        (0, 832010112, 832010113, 2),
+        (0, 0, 0, 1),
+    ]

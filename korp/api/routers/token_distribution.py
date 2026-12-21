@@ -829,11 +829,6 @@ def normalize_token_intervals(
     g_config = _GRANULARITY[granularity]
     digit_len = g_config.digit_len
 
-    def shorten_date(date: str) -> int:
-        """Return a shortened version of the date according to the granularity."""
-        alt = 1 if len(date) % 2 else 0  # Handle years with three digits
-        return int(date[: digit_len - alt])
-
     datemin = "00000101" if g_config.uses_date_table else "00000101000000"
     datemax = "99991231" if g_config.uses_date_table else "99991231235959"
 
@@ -843,8 +838,8 @@ def normalize_token_intervals(
         if not datefrom or not dateto:
             yield key, 0, 0, int(count)
             continue
-        datefrom_short = shorten_date(datefrom)
-        dateto_short = shorten_date(dateto)
+        datefrom_short = int(datefrom[:digit_len])
+        dateto_short = int(dateto[:digit_len])
 
         if strategy == params.TimeStrategy.some_overlaps:
             # Some overlaps permitted
