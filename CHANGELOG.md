@@ -14,7 +14,7 @@ Version 9 is a breaking rewrite of the backend and its HTTP API.
 - Added `/dependency-relations/time` and `/dependency-relations/time/sentences` for time-sliced dependency-relation
   statistics and their example sentences.
 - Added optional per-route rate limiting, including `429` responses and configurable rate-limit headers.
-- Added configurable CORS support and `ROOT_PATH` support for deployments below a URL prefix.
+- Added configurable CORS support.
 - Added authorization-aware OpenAPI security schemes for corpus-protected operations.
 - Added HTTP client-cache policies. Anonymous responses can be public; authorization plugins can opt into private
   credential-varying caches; unsafe, debug, streamed, and administrative responses use `no-store`.
